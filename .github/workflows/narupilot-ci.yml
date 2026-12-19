@@ -1,0 +1,97 @@
+name: narupilot vehicle CI
+on:
+  push:
+    branches: [dev-source, main-source]
+  pull_request:
+    branches: [dev-source, main-source]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: dbc-check-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    outputs:
+      tree: ${{ steps.replay.outputs.tree }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check patch integrity, dependency order and product tree
+        id: replay
+        env:
+          TARGET: ${{ github.base_ref || github.ref_name }}
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          case "$TARGET" in
+            main-source) channel=stable ;;
+            dev-source) channel=dev ;;
+            *) exit 1 ;;
+          esac
+          args=()
+          if [[ -n "$PREVIOUS" && "$PREVIOUS" != 0000000000000000000000000000000000000000 ]]; then
+            args+=(--previous "$PREVIOUS")
+          fi
+          python3 scripts/narupilot/patch_stack.py verify --channel "$channel" "${args[@]}"
+          python3 -m unittest discover -s tests/narupilot -p test_stack.py
+          python3 -m unittest discover -s tests/narupilot -p test_publish.py
+          python3 -m unittest discover -s tests/narupilot -p test_intake.py
+  suite:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [regular, safety, mutation, linux, models0, models1, models2, models3]
+        os: [ubuntu-24.04]
+        include:
+          - {suite: mac, os: macos-latest}
+          - {suite: mutation, os: macos-latest}
+    timeout-minutes: 60
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          python-version: '3.12'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+          save-cache: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main-source' && matrix.suite == 'linux' }}
+      - name: Test verified vehicle source
+        env:
+          SUITE: ${{ matrix.suite }}
+          TARGET: ${{ github.base_ref || github.ref_name }}
+          EXPECTED: ${{ needs.verify.outputs.tree }}
+        run: |
+          set -eo pipefail
+          channel=dev
+          if [[ "$TARGET" == main-source ]]; then channel=stable; fi
+          tree=$(python3 scripts/narupilot/patch_stack.py verify --channel "$channel" | jq -er .tree)
+          test "$tree" = "$EXPECTED"
+          if [[ "$SUITE" == linux || "$SUITE" == mac ]]; then
+            # Lint and test the exact clean distribution, including the upstream README.
+            git -c user.email=ci@localhost -c user.name=ci commit-tree "$tree" -m test > "$RUNNER_TEMP/check"
+            git worktree add --detach "$RUNNER_TEMP/product" "$(cat "$RUNNER_TEMP/check")"
+            cd "$RUNNER_TEMP/product"
+            ./test.sh
+          else
+            source setup.sh
+            case "$SUITE" in
+              mutation) python opendbc/safety/tests/mutation.py ;;
+              models*) bash scripts/narupilot/check_vehicle.sh models "${SUITE#models}" ;;
+              *) bash scripts/narupilot/check_vehicle.sh "$SUITE" ;;
+            esac
+          fi
+  gate:
+    name: Vehicle, safety and patch verification
+    if: always()
+    needs: [verify, suite]
+    runs-on: ubuntu-24.04
+    steps:
+      - run: test "${{ needs.verify.result }}" = success && test "${{ needs.suite.result }}" = success
