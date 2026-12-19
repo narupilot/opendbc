@@ -15,3 +15,4 @@
 - [x] [본체 통합 검증](https://github.com/narupilot/narupilot/pull/182)에서 고정 PT DBC 279개 플랫폼의 후보 정의 151개를 확인했습니다. 같은 이름과 주소가 있는 모든 차종에서 동일 단위나 버스를 가정하지 않습니다.
 - [x] Sonata, Civic Bosch, Civic 2022, CR-V 5G, Rivian R1 1세대, Golf Mk7의 24개 구간에서 계기 표본 15,833개를 관측했습니다. 단일 구간으로 개인화 적용을 승인한 경우는 없습니다.
 - [ ] Sorento의 단위·버스와 RAV4 TSS2의 독립 계기 신호를 검증합니다. 현대 CAN FD BYTE8은 실제 표시와 대조할 때까지 관측 전용입니다.
+- [x] [기준선 재검증](https://github.com/narupilot/opendbc/actions/runs/50471399456)에서 수용한 원본과 같은 입력에 미러 쓰기와 중복 PR이 생기지 않음을 확인했습니다.
