@@ -1,0 +1,442 @@
+From 3bbc930417a0a76dcb077f5992e609f4f8e08218 Mon Sep 17 00:00:00 2001
+From: SangUk Lee <dltkddnr04@icloud.com>
+Date: Sat, 19 Dec 2026 20:47:23 +0900
+Subject: [PATCH] narupilot speed-observation@1.2.1
+
+---
+ .../tests/test_hyundai_speed_projection.py    |  60 +++++++++
+ opendbc/narupilot/__init__.py                 |   1 +
+ opendbc/narupilot/cluster.py                  | 115 ++++++++++++++++++
+ opendbc/narupilot/hyundai_speed.py            |  25 ++++
+ opendbc/narupilot/speed.py                    |  27 ++++
+ opendbc/narupilot/tests/__init__.py           |   0
+ opendbc/narupilot/tests/test_cluster.py       |  80 ++++++++++++
+ opendbc/narupilot/tests/test_speed_bounds.py  |  65 ++++++++++
+ 8 files changed, 373 insertions(+)
+ create mode 100644 opendbc/can/tests/test_hyundai_speed_projection.py
+ create mode 100644 opendbc/narupilot/__init__.py
+ create mode 100644 opendbc/narupilot/cluster.py
+ create mode 100644 opendbc/narupilot/hyundai_speed.py
+ create mode 100644 opendbc/narupilot/speed.py
+ create mode 100644 opendbc/narupilot/tests/__init__.py
+ create mode 100644 opendbc/narupilot/tests/test_cluster.py
+ create mode 100644 opendbc/narupilot/tests/test_speed_bounds.py
+
+diff --git a/opendbc/can/tests/test_hyundai_speed_projection.py b/opendbc/can/tests/test_hyundai_speed_projection.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..492d281f7817a3a3b999423e0fd4072bb2d97e95
+--- /dev/null
++++ b/opendbc/can/tests/test_hyundai_speed_projection.py
+@@ -0,0 +1,60 @@
++"""Regression tests for the read-only 0x1AA raw-byte projection."""
++import unittest
++from typing import Any, cast
++
++from opendbc.can import CANPacker, CANParser
++from opendbc.can.dbc import DBC
++from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
++from opendbc.narupilot.hyundai_speed import project_cruise_buttons_alt
++
++
++class TestHyundaiSpeedProjection(unittest.TestCase):
++  def test_existing_dbc_layout(self):
++    msg = DBC("hyundai_canfd_generated").addr_to_msg[0x1AA]
++    self.assertEqual((msg.name, msg.size), ("CRUISE_BUTTONS_ALT", 16))
++    sig = msg.sigs["BYTE8"]
++    self.assertEqual((sig.lsb, sig.msb, sig.size, sig.is_little_endian,
++                      sig.is_signed, sig.factor, sig.offset), (64, 71, 8, True, False, 1, 0))
++    self.assertNotIn("CLU_SPEED", msg.sigs)
++
++  def test_projection_is_read_only_and_preserves_raw_values(self):
++    original = {"BYTE8": 42.0, "COUNTER": 7.0}
++    projected = project_cruise_buttons_alt(original)
++    self.assertEqual(projected["CLU_SPEED"], 42)
++    self.assertNotIn("CLU_SPEED", original)
++    original["BYTE8"] = 43
++    self.assertEqual(projected["BYTE8"], 42)
++    with self.assertRaises(TypeError):
++      cast(Any, projected)["CLU_SPEED"] = 0
++    self.assertEqual(project_cruise_buttons_alt({"BYTE8": 42, "CLU_SPEED": 42})["CLU_SPEED"], 42)
++
++  def test_invalid_or_conflicting_values(self):
++    with self.assertRaises(KeyError):
++      project_cruise_buttons_alt({"CLU_SPEED": 42})
++    for value in (-1, 256, 0.5, float("nan"), float("inf"), True, "42"):
++      with self.subTest(value=value), self.assertRaises(ValueError):
++        project_cruise_buttons_alt({"BYTE8": cast(Any, value)})
++    with self.assertRaises(ValueError):
++      project_cruise_buttons_alt({"BYTE8": 42, "CLU_SPEED": 43})
++
++  def test_existing_packing_checksum_and_parser(self):
++    packer = CANPacker("hyundai_canfd_generated")
++    parser = CANParser("hyundai_canfd_generated", [("CRUISE_BUTTONS_ALT", 0)], 0)
++    for value in range(256):
++      frame = packer.make_can_msg("CRUISE_BUTTONS_ALT", 0, {"BYTE8": cast(Any, value)})
++      address, data, bus = frame
++      self.assertEqual((address, len(data), bus, data[8]), (0x1AA, 16, 0, value))
++      self.assertEqual(int.from_bytes(data[:2], "little"),
++                       hkg_can_fd_checksum(address, None, bytearray(data)))
++      parser.update([value * 10_000_000 + 1, [frame]])
++      values = parser.vl["CRUISE_BUTTONS_ALT"]
++      self.assertEqual(values["BYTE8"], value)
++      self.assertEqual(project_cruise_buttons_alt(values)["CLU_SPEED"], value)
++    bad = bytearray(data)
++    bad[8] ^= 1
++    parser.update([3_000_000_000, [(address, bytes(bad), bus)]])
++    self.assertEqual(parser.vl["CRUISE_BUTTONS_ALT"]["BYTE8"], 255)
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/opendbc/narupilot/__init__.py b/opendbc/narupilot/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5d4247b2faee9ccc52336ce3e8278ae582ec0a86
+--- /dev/null
++++ b/opendbc/narupilot/__init__.py
+@@ -0,0 +1 @@
++"""narupilot observation interfaces."""
+diff --git a/opendbc/narupilot/cluster.py b/opendbc/narupilot/cluster.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..85bd7b93046431d1a7522c6402e922daa3cd0a88
+--- /dev/null
++++ b/opendbc/narupilot/cluster.py
+@@ -0,0 +1,115 @@
++"""Receive-only cluster observations. Values are codes, never control inputs."""
++from dataclasses import dataclass
++import math
++
++from opendbc.narupilot.speed import decode
++
++MPH = 1.609344
++
++
++@dataclass(frozen=True)
++class Layout:
++  wheel: int
++  cluster: int
++  max_age: float
++  unit: int | None = None
++
++
++HONDA = Layout(464, 777, .15, 777)
++HYUNDAI_FD = Layout(160, 426, .08)
++HYUNDAI_CAN = Layout(902, 1322, .23, 1265)
++MQB = Layout(178, 779, .08)
++RIVIAN = Layout(520, 1265, .15, 1265)
++
++
++def quantum(layout: Layout, data: bytes) -> float | None:
++  if layout == HONDA:
++    if decode(777, data) is None:
++      return None
++    return MPH if data[7] & 128 else 1.
++  if layout == HYUNDAI_CAN:
++    return (MPH if data[2] & 2 else 1.) if len(data) == 4 else None
++  if layout == RIVIAN:
++    return (MPH if data[0] & 128 else 1.) if len(data) == 6 and data[1] != 255 else None
++  if layout == MQB:
++    return .32
++  return 1. if layout == HYUNDAI_FD else None
++
++
++def observation(layout: Layout, address: int, data: bytes, step: float, *, sorento: bool = False) -> tuple[float, int, int] | None:
++  """Return wheel km/h or cluster code, counter, modulus (zero where no counter is used)."""
++  if address not in (layout.wheel, layout.cluster):
++    return None
++  if layout.unit in (None, address) and quantum(layout, data) != step:
++    return None
++  if layout in (HYUNDAI_FD, HONDA):
++    value = decode(address, data)
++    if value is None:
++      return None
++    if layout == HYUNDAI_FD:
++      return value, data[2], 256
++    return (value, (data[7] >> 4) & 3, 4) if address == 777 else (value, 0, 0)
++  if layout == RIVIAN:
++    if address == 1265:
++      return data[1], 0, 0
++    if len(data) == 8:
++      speed = int.from_bytes(data[6:], 'big') * .01
++      if speed <= 255 and (data[1] & 15) < 15:
++        return speed, data[1] & 15, 15
++    return None
++  if len(data) != 8 or layout not in (HYUNDAI_CAN, MQB):
++    return None
++  if layout == HYUNDAI_CAN and step not in (1., MPH):
++    return None
++  if address == layout.cluster:
++    if layout == MQB:
++      raw = int.from_bytes(data[6:], 'little') & 1023
++      return (raw, 0, 0) if raw <= 1016 else None
++    if data[0] == 255:
++      return None
++    # CLU15 stays in km/h on imperial dashboards, except Sorento.
++    shown = math.floor((data[0] + 1) / MPH) if step == MPH and not sorento else data[0]
++    return shown, 0, 0
++  words = [int.from_bytes(data[i:i+2], 'little') for i in range(0, 8, 2)]
++  values = [(w & 16383)/32 if layout == HYUNDAI_CAN else w*.0075 for w in words]
++  if max(values) > 255 or max(values)-min(values) >= 3:
++    return None
++  if layout == HYUNDAI_CAN:
++    return sum(values)/4, (words[0] >> 14) | ((words[1] >> 14) << 2), 16
++  return sum(values)/4, 0, 0
++
++
++# Explicit compatibility inventory. This does not qualify any vehicle for
++# display. The caller must also require observed, fresh, valid frames and its
++# independent per-platform display qualification.
++HYUNDAI_FD_PLATFORMS = frozenset({
++  "GENESIS_G80_2ND_GEN_FL", "GENESIS_GV60_EV_1ST_GEN", "GENESIS_GV70_1ST_GEN",
++  "GENESIS_GV70_ELECTRIFIED_1ST_GEN", "GENESIS_GV80",
++  "HYUNDAI_IONIQ_5", "HYUNDAI_IONIQ_6", "HYUNDAI_KONA_2ND_GEN",
++  "HYUNDAI_KONA_EV_2ND_GEN", "HYUNDAI_SANTA_CRUZ_1ST_GEN", "HYUNDAI_SONATA_2024",
++  "HYUNDAI_STARIA_4TH_GEN", "HYUNDAI_TUCSON_4TH_GEN",
++  "KIA_CARNIVAL_4TH_GEN", "KIA_EV6", "KIA_K4_2025", "KIA_K5_2025", "KIA_K8_HEV_1ST_GEN",
++  "KIA_NIRO_EV_2ND_GEN", "KIA_NIRO_HEV_2ND_GEN", "KIA_SORENTO_2024",
++  "KIA_SORENTO_4TH_GEN", "KIA_SORENTO_HEV_4TH_GEN", "KIA_SPORTAGE_5TH_GEN",
++})
++
++
++def hyundai_fd_bus(cp) -> int | None:
++  """Return the E-CAN receive bus for an explicitly supported DBC/platform.
++
++  ALT_BUTTONS is inferred from absence of 0x1CF and does not establish the
++  presence or validity of 0x1AA. The caller must verify actual frames on this
++  bus. The bus selection follows the detected LKA steering and safety offset.
++  """
++  from opendbc.car import Bus
++  from opendbc.car.hyundai.hyundaicanfd import CanBus
++  from opendbc.car.hyundai.values import DBC, HyundaiFlags
++
++  if (getattr(cp, "carFingerprint", None) not in HYUNDAI_FD_PLATFORMS
++      or not getattr(cp, "flags", 0) & HyundaiFlags.CANFD
++      or not getattr(cp, "safetyConfigs", None)):
++    return None
++  dbc = DBC.get(cp.carFingerprint)
++  if not dbc or dbc.get(Bus.pt) != "hyundai_canfd_generated":
++    return None
++  return CanBus(cp).ECAN
+diff --git a/opendbc/narupilot/hyundai_speed.py b/opendbc/narupilot/hyundai_speed.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..9d766c1ee53996a7c36836cdafef97e4a4fe97cb
+--- /dev/null
++++ b/opendbc/narupilot/hyundai_speed.py
+@@ -0,0 +1,25 @@
++"""Read-only raw signal projection for Hyundai CAN FD 0x1AA.
++
++CLU_SPEED is a candidate name for the existing BYTE8 field. Its physical
++meaning and units are not established for every vehicle or ECU state. This
++projection does not change the DBC, packing, checksums, or control inputs.
++"""
++from collections.abc import Mapping
++from types import MappingProxyType
++
++
++def project_cruise_buttons_alt(values: Mapping[str, float]) -> Mapping[str, float]:
++  """Expose the raw BYTE8 value as CLU_SPEED in an immutable copy of parsed values.
++
++  Pass values from the CRUISE_BUTTONS_ALT parser. Reject missing, nonintegral,
++  out-of-range, or conflicting values so callers cannot silently use a
++  different signal. No unit conversion or validity inference is performed.
++  """
++  raw = values["BYTE8"]
++  if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not 0 <= raw <= 255 or int(raw) != raw:
++    raise ValueError("BYTE8 must be an unsigned 8-bit integer")
++  if "CLU_SPEED" in values and values["CLU_SPEED"] != raw:
++    raise ValueError("CLU_SPEED differs from BYTE8")
++  projected = dict(values)
++  projected["CLU_SPEED"] = raw
++  return MappingProxyType(projected)
+diff --git a/opendbc/narupilot/speed.py b/opendbc/narupilot/speed.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..f7fc4b06d961c9508b078a49dac0fb2f97aebdec
+--- /dev/null
++++ b/opendbc/narupilot/speed.py
+@@ -0,0 +1,27 @@
++"""Read-only speed observations from narupilot/narupilot 708ede3. No control inputs."""
++
++
++def decode(address: int, data: bytes):
++  if address in (464, 777):
++    from opendbc.car.honda.hondacan import honda_checksum
++    if len(data) != 8 or honda_checksum(address, None, bytearray(data)) != data[-1] & 15:
++      return None
++    if address == 777:
++      return data[3] if data[3] < 255 else None
++    packed = int.from_bytes(data, 'big')
++    wheels = [((packed >> shift) & 0x7fff) * .01 for shift in (49, 34, 19, 4)]
++    return sum(wheels) / 4 if max(wheels) <= 250 and max(wheels)-min(wheels) < 3 else None
++  from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
++  if (address, len(data)) not in ((0xA0, 24), (0x1AA, 16)):
++    return None
++  if hkg_can_fd_checksum(address, None, bytearray(data)) != int.from_bytes(data[:2], "little"):
++    return None
++  if address == 0x1AA:
++    from opendbc.narupilot.hyundai_speed import project_cruise_buttons_alt
++    # BYTE8 is an unsigned raw byte. Its candidate km/h interpretation is
++    # independent of DISTANCE_UNIT (which can indicate mph on the cluster).
++    # The caller still requires platform-specific qualification.
++    code = project_cruise_buttons_alt({"BYTE8": data[8]})["CLU_SPEED"]
++    return int(code) if code < 255 else None
++  values = [(int.from_bytes(data[i:i+2], 'little') & 0x3fff) / 32 for i in (8, 10, 12, 14)]
++  return sum(values) / 4 if max(values) <= 255 and max(values)-min(values) < 3 else None
+diff --git a/opendbc/narupilot/tests/__init__.py b/opendbc/narupilot/tests/__init__.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/opendbc/narupilot/tests/test_cluster.py b/opendbc/narupilot/tests/test_cluster.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..73cc97894755bc10475490a05f654db9e790b4ff
+--- /dev/null
++++ b/opendbc/narupilot/tests/test_cluster.py
+@@ -0,0 +1,80 @@
++import unittest
++from types import SimpleNamespace
++
++from opendbc.narupilot.cluster import (HONDA, HYUNDAI_CAN, HYUNDAI_FD, HYUNDAI_FD_PLATFORMS, MPH, MQB, RIVIAN,
++                                      hyundai_fd_bus, observation, quantum)
++
++
++class TestCluster(unittest.TestCase):
++  def test_hyundai(self):
++    self.assertEqual(quantum(HYUNDAI_CAN, bytes.fromhex("00000200")), MPH)
++    self.assertEqual(observation(HYUNDAI_CAN, 902, bytes.fromhex("00c5")*4, 1.), (40, 15, 16))
++    raw = bytes([65])+bytes(7)
++    self.assertEqual(observation(HYUNDAI_CAN, 1322, raw, MPH), (41, 0, 0))
++    self.assertEqual(observation(HYUNDAI_CAN, 1322, raw, MPH, sorento=True), (65, 0, 0))
++    self.assertIsNone(observation(HYUNDAI_CAN, 1322, bytes([255])*8, 1.))
++
++  def test_mqb(self):
++    self.assertEqual(observation(MQB, 178, (8000).to_bytes(2, 'little')*4, .32), (60., 0, 0))
++    self.assertEqual(observation(MQB, 779, bytes(6)+bytes.fromhex('2cfd'), .32), (300, 0, 0))
++    self.assertIsNone(observation(MQB, 779, bytes([255])*8, .32))
++    self.assertIsNone(observation(MQB, 178, bytes(6)+b'\xff\xff', .32))
++
++  def test_rivian(self):
++    self.assertIsNone(observation(RIVIAN, 520, bytes.fromhex("000f000000001770"), MPH))
++    self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 15))
++    self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 0, 0))
++    self.assertIsNone(observation(RIVIAN, 1265, bytes(6), MPH))
++
++  def test_wrong_layout_or_length(self):
++    for layout in (HONDA, HYUNDAI_CAN, HYUNDAI_FD, MQB, RIVIAN):
++      for addr in (layout.wheel, layout.cluster, 999):
++        self.assertIsNone(observation(layout, addr, b'', 1.))
++
++  def test_hyundai_fd_platform_bus(self):
++    from opendbc.car import Bus
++    from opendbc.car.hyundai.hyundaicanfd import CanBus
++    from opendbc.car.hyundai.values import CANFD_CAR, DBC, HyundaiFlags
++
++    self.assertTrue(HYUNDAI_FD_PLATFORMS <= {str(car) for car in CANFD_CAR})
++    for car in HYUNDAI_FD_PLATFORMS:
++      with self.subTest(car=car):
++        self.assertEqual(DBC[car][Bus.pt], "hyundai_canfd_generated")
++        for dynamic in (0, HyundaiFlags.CANFD_ALT_BUTTONS, HyundaiFlags.CANFD_LKA_STEER_MSG,
++                        HyundaiFlags.CANFD_ALT_BUTTONS | HyundaiFlags.CANFD_LKA_STEER_MSG):
++          cp = SimpleNamespace(carFingerprint=str(car), flags=int(HyundaiFlags.CANFD | dynamic), safetyConfigs=[1, 2])
++          self.assertEqual(hyundai_fd_bus(cp), CanBus(cp).ECAN)
++          self.assertEqual(hyundai_fd_bus(cp), 5 if dynamic & HyundaiFlags.CANFD_LKA_STEER_MSG else 4)
++    for cp in (SimpleNamespace(carFingerprint="UNKNOWN", flags=int(HyundaiFlags.CANFD), safetyConfigs=[1]),
++               SimpleNamespace(carFingerprint="HYUNDAI_IONIQ_5", flags=0, safetyConfigs=[1]),
++               SimpleNamespace(carFingerprint="HYUNDAI_IONIQ_5", flags=int(HyundaiFlags.CANFD), safetyConfigs=[])):
++      self.assertIsNone(hyundai_fd_bus(cp))
++
++  def test_hyundai_fd_raw_units_crc_and_counter(self):
++    from opendbc.can import CANPacker
++    from opendbc.narupilot.speed import decode
++
++    packer = CANPacker("hyundai_canfd_generated")
++    for unit in (0, 1):
++      for counter in (0, 1, 254, 255):
++        for raw in (0, 1, 65, 254, 255):
++          addr, data, _ = packer.make_can_msg("CRUISE_BUTTONS_ALT", 0, {
++            "COUNTER": counter, "DISTANCE_UNIT": unit, "BYTE8": raw,
++          })
++          self.assertEqual((addr, data[2], data[8]), (0x1AA, counter, raw))
++          expected = None if raw == 255 else raw
++          self.assertEqual(decode(addr, data), expected)
++          self.assertEqual(observation(HYUNDAI_FD, addr, data, 1.),
++                           None if expected is None else (expected, counter, 256))
++          self.assertIsNone(observation(HYUNDAI_FD, addr, data, MPH))
++          damaged = bytearray(data)
++          damaged[8] ^= 1
++          self.assertIsNone(decode(addr, bytes(damaged)))
++    addr, data, _ = packer.make_can_msg("WHEEL_SPEEDS", 0, {
++      "COUNTER": 255, "WHL_SpdFLVal": 60, "WHL_SpdFRVal": 60,
++      "WHL_SpdRLVal": 60, "WHL_SpdRRVal": 60,
++    })
++    self.assertEqual(observation(HYUNDAI_FD, addr, data, 1.), (60., 255, 256))
++    damaged = bytearray(data)
++    damaged[8] ^= 1
++    self.assertIsNone(decode(addr, bytes(damaged)))
+diff --git a/opendbc/narupilot/tests/test_speed_bounds.py b/opendbc/narupilot/tests/test_speed_bounds.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b852108582ec8598869d73013c69c38bc9ef74ac
+--- /dev/null
++++ b/opendbc/narupilot/tests/test_speed_bounds.py
+@@ -0,0 +1,65 @@
++"""Display-observation limits and invalid frame regression tests."""
++import unittest
++
++from opendbc.can import CANPacker
++from opendbc.car.honda.hondacan import honda_checksum
++from opendbc.narupilot.cluster import HONDA, HYUNDAI_CAN, HYUNDAI_FD, MQB, RIVIAN, observation
++from opendbc.narupilot.speed import decode
++
++
++def honda_wheels(values):
++  # Honda WHEEL_SPEEDS uses 15-bit Motorola fields at 0.01 km/h.
++  packed = sum(round(v * 100) << shift for v, shift in zip(values, (49, 34, 19, 4), strict=True))
++  data = bytearray(packed.to_bytes(8, "big"))
++  data[-1] |= honda_checksum(464, None, data)
++  return bytes(data)
++
++
++class TestSpeedBounds(unittest.TestCase):
++  def test_honda_documented_range(self):
++    self.assertEqual(decode(464, honda_wheels([250.] * 4)), 250.)
++    self.assertIsNone(decode(464, honda_wheels([250.01] * 4)))
++    self.assertIsNone(decode(464, honda_wheels([255.] * 4)))
++    self.assertIsNone(decode(464, honda_wheels([240., 240., 240., 243.])))
++    bad = bytearray(honda_wheels([240.] * 4))
++    bad[-1] ^= 1
++    self.assertIsNone(decode(464, bytes(bad)))
++    self.assertEqual(observation(HONDA, 464, honda_wheels([250.] * 4), 1.), (250., 0, 0))
++
++  def test_hyundai_fd_boundary_crc_and_spread(self):
++    packer = CANPacker("hyundai_canfd_generated")
++
++    def frame(values):
++      return packer.make_can_msg("WHEEL_SPEEDS", 0, dict(zip(
++        ("WHL_SpdFLVal", "WHL_SpdFRVal", "WHL_SpdRLVal", "WHL_SpdRRVal"), values, strict=True)))[1]
++
++    data = frame([255.] * 4)
++    self.assertEqual(decode(160, data), 255.)
++    self.assertEqual(observation(HYUNDAI_FD, 160, data, 1.), (255., 0, 256))
++    self.assertIsNone(decode(160, frame([255.03125] * 4)))
++    self.assertIsNone(decode(160, frame([250., 250., 250., 253.])))
++    bad = bytearray(data)
++    bad[8] ^= 1
++    self.assertIsNone(decode(160, bytes(bad)))
++    self.assertIsNone(decode(160, data[:-1]))
++
++  def test_hyundai_can_and_mqb_boundaries(self):
++    def hyundai(value):
++      return round(value * 32).to_bytes(2, "little") * 4
++
++    def mqb(value):
++      return round(value / .0075).to_bytes(2, "little") * 4
++
++    self.assertEqual(observation(HYUNDAI_CAN, 902, hyundai(255.), 1.), (255., 0, 16))
++    self.assertIsNone(observation(HYUNDAI_CAN, 902, hyundai(255.03125), 1.))
++    self.assertEqual(observation(MQB, 178, mqb(255.), .32), (255., 0, 0))
++    self.assertIsNone(observation(MQB, 178, mqb(255.0075), .32))
++    self.assertIsNone(observation(HYUNDAI_CAN, 902, bytes.fromhex("0020")*3 + bytes.fromhex("6020"), 1.))
++
++  def test_rivian_boundary_and_counter(self):
++    def frame(value, counter=14):
++      return bytes([0, counter, 0, 0, 0, 0]) + round(value * 100).to_bytes(2, "big")
++
++    self.assertEqual(observation(RIVIAN, 520, frame(255.), 1.), (255., 14, 15))
++    self.assertIsNone(observation(RIVIAN, 520, frame(255.01), 1.))
++    self.assertIsNone(observation(RIVIAN, 520, frame(255., 15), 1.))

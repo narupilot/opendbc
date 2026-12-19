@@ -61,3 +61,9 @@ opendbc 측 `speed-observation@1.0.0`과 부모 저장소의 `opendbc-integratio
 [speed-observation 1.2.0](../narupilot/patches/versions/speed-observation/1.2.0.patch)은 24개 명시 플랫폼과 CAN FD 플래그, PT DBC, 안전 구성의 일치 여부를 확인하고 순정 CanBus의 E-CAN을 반환합니다. ALT_BUTTONS는 0x1CF 부재에서 추론하므로 0x1AA 수신 증거로 쓰지 않습니다. 0xA0·0x1AA의 길이와 CRC, 카운터 및 유효 범위를 검증합니다. 연속성·신선도는 본체 관측기가 검사합니다.
 
 공개 CAN에서 DISTANCE_UNIT 비트와 무관하게 BYTE8을 km/h로 해석해 휠과 대조했습니다. 이 비트만으로 mph 원시 코드라고 추정하거나 이중 환산하지 않습니다. 표시 단위 변환은 본체 HUD에서 한 번 수행합니다. 계기 영상 대조는 미수행입니다. DBC 송신, CarState, 안전 코드에는 변경이 없습니다.
+
+## 표시 관측 속도 범위
+
+speed-observation@1.2.1은 휠 및 ESP 속도 관측 상한을 255 km/h로 확장합니다. Honda WHEEL_SPEEDS는 DBC의 250 km/h 명시 범위를 유지합니다. 8비트 계기 코드 0xFF는 계속 무효이며 휠 값의 상한 255 km/h와 별도로 판단합니다.
+
+현대 CAN/FD는 14비트 × 0.03125 km/h, Honda는 15비트 × 0.01 km/h, MQB는 16비트 × 0.0075 km/h, Rivian ESP는 16비트 × 0.01 km/h를 읽습니다. 경계 초과, 휠 간 3 km/h 이상 편차, 기존 CRC 및 카운터 오류 검사를 유지합니다. 실제 계기 표시와 고속 주행의 정확성은 검증하지 않았습니다. 차량 제어·안전 및 Stable series는 변경하지 않습니다.
