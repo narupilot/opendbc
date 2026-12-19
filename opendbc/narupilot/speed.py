@@ -18,6 +18,9 @@ def decode(address: int, data: bytes):
     return None
   if address == 0x1AA:
     from opendbc.narupilot.hyundai_speed import project_cruise_buttons_alt
+    # BYTE8 is an unsigned raw byte. Its candidate km/h interpretation is
+    # independent of DISTANCE_UNIT (which can indicate mph on the cluster).
+    # The caller still requires platform-specific qualification.
     code = project_cruise_buttons_alt({"BYTE8": data[8]})["CLU_SPEED"]
     return int(code) if code < 255 else None
   values = [(int.from_bytes(data[i:i+2], 'little') & 0x3fff) / 32 for i in (8, 10, 12, 14)]
