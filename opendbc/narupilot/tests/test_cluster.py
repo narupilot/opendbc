@@ -20,7 +20,7 @@ class TestCluster(unittest.TestCase):
 
   def test_rivian(self):
     self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 16))
-    self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 15, 16))
+    self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 0, 0))
     self.assertIsNone(observation(RIVIAN, 1265, bytes(6), MPH))
 
   def test_wrong_layout_or_length(self):

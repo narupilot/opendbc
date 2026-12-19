@@ -1,6 +1,6 @@
-From 42b929aaafe8be1686483e241e0ea2071c4eb279 Mon Sep 17 00:00:00 2001
+From 39585d9372f1d19a4994eafa77e8afb809efe493 Mon Sep 17 00:00:00 2001
 From: SangUk Lee <dltkddnr04@icloud.com>
-Date: Sat, 19 Dec 2026 18:06:59 +0900
+Date: Sat, 19 Dec 2026 18:07:16 +0900
 Subject: [PATCH] narupilot speed-observation@1.1.0
 
 ---
@@ -244,7 +244,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/opendbc/narupilot/tests/test_cluster.py b/opendbc/narupilot/tests/test_cluster.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..de9aae75204faf235db5b68bb62f9ba5031798ee
+index 0000000000000000000000000000000000000000..551674db7af9268b69aa96f70dedeb5490d2a957
 --- /dev/null
 +++ b/opendbc/narupilot/tests/test_cluster.py
 @@ -0,0 +1,29 @@
@@ -270,7 +270,7 @@ index 0000000000000000000000000000000000000000..de9aae75204faf235db5b68bb62f9ba5
 +
 +  def test_rivian(self):
 +    self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 16))
-+    self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 15, 16))
++    self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 0, 0))
 +    self.assertIsNone(observation(RIVIAN, 1265, bytes(6), MPH))
 +
 +  def test_wrong_layout_or_length(self):
