@@ -49,3 +49,9 @@ opendbc 측 `speed-observation@1.0.0`과 부모 저장소의 `opendbc-integratio
 4. 제품 변경이 필요하면 새 불변 패치 버전을 개발 series에 등록하고 전체 재생과 제품 트리 일치, 단위·통합·안전 회귀 및 요구되는 빌드를 확인합니다. 차량별 영향이 있는 변경은 별도 벤치·실차 검증과 명시적 승인 전 안정 채널에 편입하지 않습니다. 기존 안정 series는 그대로 유지합니다.
 
 검토 중 원격 쓰기, 배포, 빌드, 실기기 시험은 수행하지 않았습니다. 일반 CI 성공은 실차 안전 승인에 해당하지 않습니다.
+
+## 관측 계약 2차 이관
+
+- speed-observation@1.1.0은 기존 decode를 유지합니다. [현대 CAN FD](https://github.com/sunnypilot/opendbc/blob/1ed5c2331c72d832ad39affeb09ad2eb684f75f6/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc#L411-L439) 0x1AA의 BYTE8(64|8 LE)은 읽기 전용 CLU_SPEED로도 조회합니다. 쓰기 가능한 별칭을 중복 정의하지 않습니다. 256가지 값과 CRC를 대조했으며 단위나 현재속도 의미는 확정하지 않았습니다. 구형 현대 CAN, Honda, MQB, Rivian 수신 레이아웃은 cluster.py에서 분리합니다. 표시 자격과 학습은 본체가 관리합니다.
+- hyundai-lead-display@1.0.0은 [본체 #150](https://github.com/narupilot/narupilot/pull/150)의 SCC_CONTROL 비트 해석만 이관합니다. 공개 CAN 438,283개 중 3,001개 수신 프레임이 일치합니다. 필터·대상 전환·비교 프레임은 본체의 오프라인 처리에만 사용합니다. 실차 제어 영향은 미확인입니다.
+- maneuver-linked-turn-signals@1.0.0은 [본체 #77](https://github.com/narupilot/narupilot/pull/77)의 물리 레버 입력 조건을 정규화합니다. 램프 유지 신호는 터치와 고정 조작을 구별할 수 없습니다. 실제 차종별 레버 매핑과 송신은 미지원이며 패치 단독으로 차량을 조작하지 않습니다.

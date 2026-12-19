@@ -1,0 +1,134 @@
+From 8df13b223ce10e4e3f9713713d54a0d7f52891c4 Mon Sep 17 00:00:00 2001
+From: SangUk Lee <dltkddnr04@icloud.com>
+Date: Sat, 19 Dec 2026 18:06:59 +0900
+Subject: [PATCH] narupilot maneuver-linked-turn-signals@1.0.0
+
+---
+ opendbc/narupilot/tests/test_turn.py | 44 +++++++++++++++++++
+ opendbc/narupilot/turn.py            | 66 ++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+)
+ create mode 100644 opendbc/narupilot/tests/test_turn.py
+ create mode 100644 opendbc/narupilot/turn.py
+
+diff --git a/opendbc/narupilot/tests/test_turn.py b/opendbc/narupilot/tests/test_turn.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..1f2df679a87272606067535a5b60abb9b2ebc110
+--- /dev/null
++++ b/opendbc/narupilot/tests/test_turn.py
+@@ -0,0 +1,44 @@
++import unittest
++
++from opendbc.narupilot.turn import SignalSource, StalkPosition, StalkSample, TurnInput, normalize_stalk
++
++
++class TestStalkContract(unittest.TestCase):
++  def sample(self, position=StalkPosition.NEUTRAL, source=SignalSource.PHYSICAL_STALK,
++             hazards=False, timestamp=10.):
++    return StalkSample(position, source, hazards, timestamp)
++
++  def test_physical_positions(self):
++    cases = (
++      (StalkPosition.NEUTRAL, TurnInput(valid=True)),
++      (StalkPosition.LEFT_TOUCH, TurnInput(touch=-1, valid=True)),
++      (StalkPosition.RIGHT_TOUCH, TurnInput(touch=1, valid=True)),
++      (StalkPosition.LEFT_FULL, TurnInput(full_stalk=True, valid=True)),
++      (StalkPosition.RIGHT_FULL, TurnInput(full_stalk=True, valid=True)),
++    )
++    for position, expected in cases:
++      with self.subTest(position=position):
++        self.assertEqual(normalize_stalk(self.sample(position), now=10., max_age=0.5), expected)
++
++  def test_lamps_unknown_and_missing_never_arm(self):
++    for sample in (None, self.sample(source=SignalSource.LAMP_FEEDBACK),
++                   self.sample(source=SignalSource.UNKNOWN), self.sample(StalkPosition.UNKNOWN),
++                   self.sample(position=1), self.sample(hazards=1)):
++      with self.subTest(sample=sample):
++        self.assertEqual(normalize_stalk(sample, now=10., max_age=0.5), TurnInput())
++
++  def test_hazards_suppress_direction(self):
++    self.assertEqual(normalize_stalk(self.sample(StalkPosition.LEFT_TOUCH, hazards=True),
++                                     now=10., max_age=0.5), TurnInput(hazards=True, valid=True))
++
++  def test_freshness_and_invalid_clock(self):
++    self.assertTrue(normalize_stalk(self.sample(), now=10.5, max_age=0.5).valid)
++    for now, age, timestamp in ((10.51, 0.5, 10.), (9.99, 0.5, 10.), (10., 0., 10.),
++                                (10., float("inf"), 10.), (float("nan"), 0.5, 10.),
++                                (10., 0.5, float("nan")), (True, 0.5, 10.)):
++      with self.subTest(now=now, age=age, timestamp=timestamp):
++        self.assertFalse(normalize_stalk(self.sample(timestamp=timestamp), now=now, max_age=age).valid)
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/opendbc/narupilot/turn.py b/opendbc/narupilot/turn.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..b22f53295e3ad50f7cff524510ec4c01c9fdb806
+--- /dev/null
++++ b/opendbc/narupilot/turn.py
+@@ -0,0 +1,66 @@
++"""Offline physical turn stalk input contract.
++
++A future vehicle decoder must independently establish that its samples come
++from the physical stalk. Lamp feedback cannot establish driver intent.
++No vehicle decoder, CAN messages, or actuator interface is provided here.
++"""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from enum import Enum, auto
++import math
++
++
++class StalkPosition(Enum):
++  UNKNOWN = auto()
++  NEUTRAL = auto()
++  LEFT_TOUCH = auto()
++  RIGHT_TOUCH = auto()
++  LEFT_FULL = auto()
++  RIGHT_FULL = auto()
++
++
++class SignalSource(Enum):
++  UNKNOWN = auto()
++  PHYSICAL_STALK = auto()
++  LAMP_FEEDBACK = auto()
++
++
++@dataclass(frozen=True)
++class StalkSample:
++  position: StalkPosition
++  source: SignalSource
++  hazards: bool
++  timestamp: float
++
++
++@dataclass(frozen=True)
++class TurnInput:
++  touch: int = 0
++  full_stalk: bool = False
++  hazards: bool = False
++  valid: bool = False
++
++
++def normalize_stalk(sample: StalkSample | None, *, now: float, max_age: float) -> TurnInput:
++  """Reject missing, stale, future, or nonphysical samples.
++
++  Times must use the same monotonic clock. max_age is supplied by the
++  caller and requires vehicle specific validation before any future use.
++  """
++  def finite_time(value: object) -> bool:
++    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
++
++  if (not isinstance(sample, StalkSample) or sample.source is not SignalSource.PHYSICAL_STALK
++      or type(sample.hazards) is not bool or not finite_time(sample.timestamp)
++      or not finite_time(now) or not finite_time(max_age) or max_age <= 0
++      or not 0 <= now - sample.timestamp <= max_age):
++    return TurnInput()
++  if sample.position not in (StalkPosition.NEUTRAL, StalkPosition.LEFT_TOUCH, StalkPosition.RIGHT_TOUCH,
++                              StalkPosition.LEFT_FULL, StalkPosition.RIGHT_FULL):
++    return TurnInput()
++  if sample.hazards:
++    return TurnInput(hazards=True, valid=True)
++  touch = {StalkPosition.LEFT_TOUCH: -1, StalkPosition.RIGHT_TOUCH: 1}.get(sample.position, 0)
++  full = sample.position in (StalkPosition.LEFT_FULL, StalkPosition.RIGHT_FULL)
++  return TurnInput(touch=touch, full_stalk=full, valid=True)

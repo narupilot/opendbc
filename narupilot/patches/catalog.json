@@ -13,6 +13,46 @@
           "approval": {
             "status": "experimental"
           }
+        },
+        {
+          "version": "1.1.0",
+          "file": "versions/speed-observation/1.1.0.patch",
+          "sha256": "774b060852d2889900430af057bc2ba84e1a8a08e117e0d90ec4acbec9362829",
+          "source_commit": "42b929aaafe8be1686483e241e0ea2071c4eb279",
+          "depends_on": [],
+          "approval": {
+            "status": "experimental"
+          }
+        }
+      ]
+    },
+    {
+      "id": "hyundai-lead-display",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "file": "versions/hyundai-lead-display/1.0.0.patch",
+          "sha256": "3bc8dd3462a95927a4260e09594fbc990a13f6885b82cce2ef19ff46edcbf44f",
+          "source_commit": "91a7b7d408c14195112d9767a66a80ab5520184a",
+          "depends_on": [],
+          "approval": {
+            "status": "experimental"
+          }
+        }
+      ]
+    },
+    {
+      "id": "maneuver-linked-turn-signals",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "file": "versions/maneuver-linked-turn-signals/1.0.0.patch",
+          "sha256": "6350be46cfc677db37bf389a157b8666d6b2e58a91603e747060e528e9166ba7",
+          "source_commit": "8df13b223ce10e4e3f9713713d54a0d7f52891c4",
+          "depends_on": [],
+          "approval": {
+            "status": "experimental"
+          }
         }
       ]
     }
