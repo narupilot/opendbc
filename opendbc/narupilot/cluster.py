@@ -54,8 +54,8 @@ def observation(layout: Layout, address: int, data: bytes, step: float, *, soren
       return data[1], 0, 0
     if len(data) == 8:
       speed = int.from_bytes(data[6:], 'big') * .01
-      if speed <= 200:
-        return speed, data[1] & 15, 16
+      if speed <= 200 and (data[1] & 15) < 15:
+        return speed, data[1] & 15, 15
     return None
   if len(data) != 8 or layout not in (HYUNDAI_CAN, MQB):
     return None

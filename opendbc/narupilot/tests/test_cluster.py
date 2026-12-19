@@ -19,7 +19,8 @@ class TestCluster(unittest.TestCase):
     self.assertIsNone(observation(MQB, 178, bytes(6)+b'\xff\xff', .32))
 
   def test_rivian(self):
-    self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 16))
+    self.assertIsNone(observation(RIVIAN, 520, bytes.fromhex("000f000000001770"), MPH))
+    self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 15))
     self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 0, 0))
     self.assertIsNone(observation(RIVIAN, 1265, bytes(6), MPH))
 

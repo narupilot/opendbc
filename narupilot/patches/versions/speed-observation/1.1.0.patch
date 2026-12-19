@@ -1,6 +1,6 @@
-From 39585d9372f1d19a4994eafa77e8afb809efe493 Mon Sep 17 00:00:00 2001
+From 93bdf825754233396232a8e6209f3b41ec7a89b5 Mon Sep 17 00:00:00 2001
 From: SangUk Lee <dltkddnr04@icloud.com>
-Date: Sat, 19 Dec 2026 18:07:16 +0900
+Date: Sat, 19 Dec 2026 18:09:23 +0900
 Subject: [PATCH] narupilot speed-observation@1.1.0
 
 ---
@@ -10,8 +10,8 @@ Subject: [PATCH] narupilot speed-observation@1.1.0
  opendbc/narupilot/hyundai_speed.py            | 25 ++++++
  opendbc/narupilot/speed.py                    | 24 ++++++
  opendbc/narupilot/tests/__init__.py           |  0
- opendbc/narupilot/tests/test_cluster.py       | 29 +++++++
- 7 files changed, 218 insertions(+)
+ opendbc/narupilot/tests/test_cluster.py       | 30 +++++++
+ 7 files changed, 219 insertions(+)
  create mode 100644 opendbc/can/tests/test_hyundai_speed_projection.py
  create mode 100644 opendbc/narupilot/__init__.py
  create mode 100644 opendbc/narupilot/cluster.py
@@ -95,7 +95,7 @@ index 0000000000000000000000000000000000000000..5d4247b2faee9ccc52336ce3e8278ae5
 +"""narupilot observation interfaces."""
 diff --git a/opendbc/narupilot/cluster.py b/opendbc/narupilot/cluster.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..152441ff71de42066c6d017c855313595b65a51f
+index 0000000000000000000000000000000000000000..db33aa566a56a0289f510ed8ba515fee4458d15b
 --- /dev/null
 +++ b/opendbc/narupilot/cluster.py
 @@ -0,0 +1,79 @@
@@ -155,8 +155,8 @@ index 0000000000000000000000000000000000000000..152441ff71de42066c6d017c85531359
 +      return data[1], 0, 0
 +    if len(data) == 8:
 +      speed = int.from_bytes(data[6:], 'big') * .01
-+      if speed <= 200:
-+        return speed, data[1] & 15, 16
++      if speed <= 200 and (data[1] & 15) < 15:
++        return speed, data[1] & 15, 15
 +    return None
 +  if len(data) != 8 or layout not in (HYUNDAI_CAN, MQB):
 +    return None
@@ -244,10 +244,10 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/opendbc/narupilot/tests/test_cluster.py b/opendbc/narupilot/tests/test_cluster.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..551674db7af9268b69aa96f70dedeb5490d2a957
+index 0000000000000000000000000000000000000000..71d6c976823fbc46b15f3eb717fbf57777660c0f
 --- /dev/null
 +++ b/opendbc/narupilot/tests/test_cluster.py
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,30 @@
 +import unittest
 +
 +from opendbc.narupilot.cluster import HONDA, HYUNDAI_CAN, HYUNDAI_FD, MPH, MQB, RIVIAN, observation, quantum
@@ -269,7 +269,8 @@ index 0000000000000000000000000000000000000000..551674db7af9268b69aa96f70dedeb54
 +    self.assertIsNone(observation(MQB, 178, bytes(6)+b'\xff\xff', .32))
 +
 +  def test_rivian(self):
-+    self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 16))
++    self.assertIsNone(observation(RIVIAN, 520, bytes.fromhex("000f000000001770"), MPH))
++    self.assertEqual(observation(RIVIAN, 520, bytes.fromhex('0005000000001770'), MPH), (60., 5, 15))
 +    self.assertEqual(observation(RIVIAN, 1265, bytes.fromhex('802800000000'), MPH), (40, 0, 0))
 +    self.assertIsNone(observation(RIVIAN, 1265, bytes(6), MPH))
 +
