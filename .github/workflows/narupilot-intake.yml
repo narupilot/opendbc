@@ -1,0 +1,36 @@
+name: narupilot accepted parent intake
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: accepted-parent-intake
+  cancel-in-progress: false
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main-source' && github.repository == 'narupilot/opendbc'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify accepted parent, hold and official pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/narupilot/verify_parent.sh | tee accepted.json
+      - name: Replay and compare accepted pin
+        run: |
+          git fetch --no-tags https://github.com/sunnypilot/opendbc.git refs/heads/master
+          git config user.name narupilot
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          python3 scripts/narupilot/prepare_update.py accepted.json
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: accepted-opendbc
+          path: |
+            accepted.json
+            candidate.bundle
+          if-no-files-found: error
