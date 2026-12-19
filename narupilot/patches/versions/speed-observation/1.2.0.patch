@@ -1,6 +1,6 @@
-From aaa77cd10c7a85707f9073efa0796060d78fe51a Mon Sep 17 00:00:00 2001
+From aea87e4182798288159ae4d7c807a37356821d22 Mon Sep 17 00:00:00 2001
 From: SangUk Lee <dltkddnr04@icloud.com>
-Date: Sat, 19 Dec 2026 20:44:41 +0900
+Date: Sat, 19 Dec 2026 20:47:23 +0900
 Subject: [PATCH] narupilot speed-observation@1.2.0
 
 ---
@@ -283,7 +283,7 @@ new file mode 100644
 index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/opendbc/narupilot/tests/test_cluster.py b/opendbc/narupilot/tests/test_cluster.py
 new file mode 100644
-index 0000000000000000000000000000000000000000..e335b24793ebcd9f345d3cc124c1060b438a1221
+index 0000000000000000000000000000000000000000..73cc97894755bc10475490a05f654db9e790b4ff
 --- /dev/null
 +++ b/opendbc/narupilot/tests/test_cluster.py
 @@ -0,0 +1,80 @@
@@ -358,7 +358,7 @@ index 0000000000000000000000000000000000000000..e335b24793ebcd9f345d3cc124c1060b
 +          self.assertIsNone(observation(HYUNDAI_FD, addr, data, MPH))
 +          damaged = bytearray(data)
 +          damaged[8] ^= 1
-+          self.assertIsNone(decode(addr, damaged))
++          self.assertIsNone(decode(addr, bytes(damaged)))
 +    addr, data, _ = packer.make_can_msg("WHEEL_SPEEDS", 0, {
 +      "COUNTER": 255, "WHL_SpdFLVal": 60, "WHL_SpdFRVal": 60,
 +      "WHL_SpdRLVal": 60, "WHL_SpdRRVal": 60,
@@ -366,4 +366,4 @@ index 0000000000000000000000000000000000000000..e335b24793ebcd9f345d3cc124c1060b
 +    self.assertEqual(observation(HYUNDAI_FD, addr, data, 1.), (60., 255, 256))
 +    damaged = bytearray(data)
 +    damaged[8] ^= 1
-+    self.assertIsNone(decode(addr, damaged))
++    self.assertIsNone(decode(addr, bytes(damaged)))

@@ -69,7 +69,7 @@ class TestCluster(unittest.TestCase):
           self.assertIsNone(observation(HYUNDAI_FD, addr, data, MPH))
           damaged = bytearray(data)
           damaged[8] ^= 1
-          self.assertIsNone(decode(addr, damaged))
+          self.assertIsNone(decode(addr, bytes(damaged)))
     addr, data, _ = packer.make_can_msg("WHEEL_SPEEDS", 0, {
       "COUNTER": 255, "WHL_SpdFLVal": 60, "WHL_SpdFRVal": 60,
       "WHL_SpdRLVal": 60, "WHL_SpdRRVal": 60,
@@ -77,4 +77,4 @@ class TestCluster(unittest.TestCase):
     self.assertEqual(observation(HYUNDAI_FD, addr, data, 1.), (60., 255, 256))
     damaged = bytearray(data)
     damaged[8] ^= 1
-    self.assertIsNone(decode(addr, damaged))
+    self.assertIsNone(decode(addr, bytes(damaged)))
