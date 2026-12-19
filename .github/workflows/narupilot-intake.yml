@@ -49,3 +49,42 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
         run: bash scripts/narupilot/propose.sh
+      - name: Verify scoped credentials without changing refs on an unchanged manual intake
+        if: github.event_name == 'workflow_dispatch' && steps.replay.outputs.propose != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "${GH_TOKEN:?Missing scoped narupilot-automation credential}"
+          api=repos/narupilot/opendbc
+          gh api user --jq .login | grep -q .
+          gh api "$api" | jq -e '.id == 1503003930 and .permissions.push and .permissions.admin' >/dev/null
+          echo "Authenticated repository administrator for the protected mirror"
+          test "$(git remote get-url --push origin)" = https://github.com/narupilot/opendbc
+          pin=$(jq -er '.opendbc_sha | select(. == $mirror)' --arg mirror "$(git rev-parse origin/upstream)" accepted.json)
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --dry-run --atomic origin \
+            "$pin:refs/heads/upstream" "HEAD:refs/heads/narupilot-intake-$GITHUB_SHA"
+          echo "Authenticated Git receive-pack dry run passed"
+          # A branch cannot have a diff against itself. Expect the PR write endpoint's
+          # no-commits response, never treat a generic 422 or a denied request as success.
+          python3 - <<'PY'
+          import json, os, urllib.error, urllib.request
+          branch = "dev-source"
+          body = dict(base=branch, head=branch, draft=True, title="Check intake credentials")
+          req = urllib.request.Request("https://api.github.com/repos/narupilot/opendbc/pulls",
+                                      data=json.dumps(body).encode(), headers={
+                                        "Authorization": "Bearer " + os.environ["GH_TOKEN"],
+                                        "Content-Type": "application/json"})
+          try:
+            urllib.request.urlopen(req, timeout=20)
+          except urllib.error.HTTPError as exc:
+            if exc.code != 422:
+              raise SystemExit(f"PR permission probe failed (HTTP {exc.code})") from None
+            errors = json.load(exc).get("errors", [])
+            if not any(e.get("resource") == "PullRequest" and e.get("message", "").startswith("No commits between ")
+                       for e in errors if isinstance(e, dict)):
+              raise SystemExit("Unexpected validation response from PR endpoint")
+            print("PR endpoint returned expected no-commits validation; no PR created")
+          else:
+            raise SystemExit("Unexpected same-branch PR acceptance")
+          PY
