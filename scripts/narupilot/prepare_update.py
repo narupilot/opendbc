@@ -1,5 +1,6 @@
 """Build a reviewable dev-source merge without executing candidate code."""
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -37,6 +38,8 @@ def prepare(snapshot):
   product = replay(seed, "dev", verify=False)
   os.environ["GIT_INDEX_FILE"] = index
   merged = tree({**files(product["tree"]),**ops})
+  stamp = git("show","-s","--format=%ct",old).decode().strip()
+  os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "@"+stamp+" +0000"
   rev = git("commit-tree",merged,"-p",old,"-p",new,"-m","Integrate accepted opendbc "+new).decode().strip()
   os.environ.pop("GIT_INDEX_FILE")
   replay(rev,"dev")
@@ -46,7 +49,6 @@ def prepare(snapshot):
 
 
 if __name__ == "__main__":
-  import os
   import tempfile
   with tempfile.TemporaryDirectory() as tmp:
     os.environ["GIT_INDEX_FILE"] = str(Path(tmp)/"index")

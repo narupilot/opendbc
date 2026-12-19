@@ -160,3 +160,19 @@ class PublisherTest(unittest.TestCase):
 
 if __name__ == "__main__":
   unittest.main()
+
+
+class VisibilityTest(unittest.TestCase):
+  def test_delayed_listing_does_not_duplicate_draft(self):
+    gh = FakeGitHub()
+    inputs = {"channel": "dev"}
+    with patch.object(publish, "artifacts", return_value={n:b"ok" for n in publish.ASSETS}), \
+         patch.object(publish.time, "sleep") as sleep:
+      original = gh.release
+      calls = iter([None, None, None])
+      gh.release = lambda tag: next(calls, original(tag))
+      self.assertTrue(publish.complete_draft(gh, inputs, "a"*40)["draft"])
+      self.assertEqual((gh.created, sleep.call_count), (1,2))
+      with self.assertRaisesRegex(RuntimeError, "not visible"):
+        publish.verify_release(gh, inputs, "a"*40, published=True)
+      self.assertEqual(gh.created, 1)

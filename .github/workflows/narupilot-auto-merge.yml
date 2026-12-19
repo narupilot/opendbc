@@ -1,0 +1,50 @@
+name: narupilot trusted documentation merge
+on:
+  workflow_run:
+    workflows: [narupilot vehicle CI]
+    types: [completed]
+permissions:
+  contents: read
+  pull-requests: read
+  actions: read
+jobs:
+  docs:
+    if: >-
+      github.repository == 'narupilot/opendbc' && github.ref == 'refs/heads/main-source' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.path == '.github/workflows/narupilot-ci.yml'
+    runs-on: ubuntu-24.04
+    environment: narupilot-automation
+    steps:
+      - name: Inspect immutable event and GitHub PR data only
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: narupilot/opendbc
+        run: |
+          set -euo pipefail
+          workflow=$(gh api "repos/$GH_REPO/actions/workflows/narupilot-ci.yml" --jq .id)
+          run=$(jq -ce .workflow_run "$GITHUB_EVENT_PATH")
+          jq -e --argjson w "$workflow" '.workflow_id==$w and (.pull_requests|length)==1' <<<"$run" >/dev/null || exit 0
+          number=$(jq -er '.pull_requests[0].number' <<<"$run")
+          pr=$(gh api "repos/$GH_REPO/pulls/$number")
+          jq -e --argjson run "$run" '
+            .state=="open" and .draft==false and .head.repo.full_name=="narupilot/opendbc" and
+            .base.ref=="dev-source" and .base.sha==$run.pull_requests[0].base.sha and
+            .head.sha==$run.head_sha and (.head.ref|startswith("codex/")) and
+            (.author_association=="OWNER" or .author_association=="MEMBER" or .author_association=="COLLABORATOR")
+          ' <<<"$pr" >/dev/null || exit 0
+          gh api --paginate --slurp "repos/$GH_REPO/pulls/$number/files?per_page=100" |
+            jq -e --argjson pr "$pr" 'add | length>0 and length==$pr.changed_files and
+              all(.[]; .status=="modified" and (.filename=="ROADMAP.md" or .filename=="docs/migration.md"))' >/dev/null || exit 0
+          echo "pr=$number" >> "$GITHUB_OUTPUT"
+      - name: Request regular merge with protected checks
+        if: steps.review.outputs.pr != ''
+        env:
+          GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
+          GH_REPO: narupilot/opendbc
+          NUMBER: ${{ steps.review.outputs.pr }}
+          HEAD: ${{ github.event.workflow_run.head_sha }}
+        run: gh pr merge "$NUMBER" --auto --merge --match-head-commit "$HEAD"
