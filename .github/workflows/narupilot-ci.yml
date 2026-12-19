@@ -74,13 +74,16 @@ jobs:
           if [[ "$TARGET" == main-source ]]; then channel=stable; fi
           tree=$(python3 scripts/narupilot/patch_stack.py verify --channel "$channel" | jq -er .tree)
           test "$tree" = "$EXPECTED"
+          # Build the exact replayed tree. Flat-layout setuptools must not see the patch catalog.
+          git -c user.email=ci@localhost -c user.name=ci commit-tree "$tree" -m test > "$RUNNER_TEMP/check"
+          git worktree add --detach "$RUNNER_TEMP/product" "$(cat "$RUNNER_TEMP/check")"
+          cd "$RUNNER_TEMP/product"
           if [[ "$SUITE" == linux || "$SUITE" == mac ]]; then
-            # Lint and test the exact clean distribution, including the upstream README.
-            git -c user.email=ci@localhost -c user.name=ci commit-tree "$tree" -m test > "$RUNNER_TEMP/check"
-            git worktree add --detach "$RUNNER_TEMP/product" "$(cat "$RUNNER_TEMP/check")"
-            cd "$RUNNER_TEMP/product"
             ./test.sh
           else
+            mkdir -p scripts tests
+            cp -R "$GITHUB_WORKSPACE/scripts/narupilot" scripts/
+            cp -R "$GITHUB_WORKSPACE/tests/narupilot" tests/
             source setup.sh
             case "$SUITE" in
               mutation) python opendbc/safety/tests/mutation.py ;;
