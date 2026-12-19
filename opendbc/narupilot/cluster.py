@@ -77,3 +77,39 @@ def observation(layout: Layout, address: int, data: bytes, step: float, *, soren
   if layout == HYUNDAI_CAN:
     return sum(values)/4, (words[0] >> 14) | ((words[1] >> 14) << 2), 16
   return sum(values)/4, 0, 0
+
+
+# Explicit compatibility inventory. This does not qualify any vehicle for
+# display. The caller must also require observed, fresh, valid frames and its
+# independent per-platform display qualification.
+HYUNDAI_FD_PLATFORMS = frozenset({
+  "GENESIS_G80_2ND_GEN_FL", "GENESIS_GV60_EV_1ST_GEN", "GENESIS_GV70_1ST_GEN",
+  "GENESIS_GV70_ELECTRIFIED_1ST_GEN", "GENESIS_GV80",
+  "HYUNDAI_IONIQ_5", "HYUNDAI_IONIQ_6", "HYUNDAI_KONA_2ND_GEN",
+  "HYUNDAI_KONA_EV_2ND_GEN", "HYUNDAI_SANTA_CRUZ_1ST_GEN", "HYUNDAI_SONATA_2024",
+  "HYUNDAI_STARIA_4TH_GEN", "HYUNDAI_TUCSON_4TH_GEN",
+  "KIA_CARNIVAL_4TH_GEN", "KIA_EV6", "KIA_K4_2025", "KIA_K5_2025", "KIA_K8_HEV_1ST_GEN",
+  "KIA_NIRO_EV_2ND_GEN", "KIA_NIRO_HEV_2ND_GEN", "KIA_SORENTO_2024",
+  "KIA_SORENTO_4TH_GEN", "KIA_SORENTO_HEV_4TH_GEN", "KIA_SPORTAGE_5TH_GEN",
+})
+
+
+def hyundai_fd_bus(cp) -> int | None:
+  """Return the E-CAN receive bus for an explicitly supported DBC/platform.
+
+  ALT_BUTTONS is inferred from absence of 0x1CF and does not establish the
+  presence or validity of 0x1AA. The caller must verify actual frames on this
+  bus. The bus selection follows the detected LKA steering and safety offset.
+  """
+  from opendbc.car import Bus
+  from opendbc.car.hyundai.hyundaicanfd import CanBus
+  from opendbc.car.hyundai.values import DBC, HyundaiFlags
+
+  if (getattr(cp, "carFingerprint", None) not in HYUNDAI_FD_PLATFORMS
+      or not getattr(cp, "flags", 0) & HyundaiFlags.CANFD
+      or not getattr(cp, "safetyConfigs", None)):
+    return None
+  dbc = DBC.get(cp.carFingerprint)
+  if not dbc or dbc.get(Bus.pt) != "hyundai_canfd_generated":
+    return None
+  return CanBus(cp).ECAN

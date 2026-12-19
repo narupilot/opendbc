@@ -55,3 +55,9 @@ opendbc 측 `speed-observation@1.0.0`과 부모 저장소의 `opendbc-integratio
 - speed-observation@1.1.0은 기존 decode를 유지합니다. [현대 CAN FD](https://github.com/sunnypilot/opendbc/blob/1ed5c2331c72d832ad39affeb09ad2eb684f75f6/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc#L411-L439) 0x1AA의 BYTE8(64|8 LE)은 읽기 전용 CLU_SPEED로도 조회합니다. 쓰기 가능한 별칭을 중복 정의하지 않습니다. 256가지 값과 CRC를 대조했으며 단위나 현재속도 의미는 확정하지 않았습니다. 구형 현대 CAN, Honda, MQB, Rivian 수신 레이아웃은 cluster.py에서 분리합니다. 표시 자격과 학습은 본체가 관리합니다.
 - hyundai-lead-display@1.0.0은 [본체 #150](https://github.com/narupilot/narupilot/pull/150)의 SCC_CONTROL 비트 해석만 이관합니다. 공개 CAN 438,283개 중 3,001개 수신 프레임이 일치합니다. 필터·대상 전환·비교 프레임은 본체의 오프라인 처리에만 사용합니다. 실차 제어 영향은 미확인입니다.
 - maneuver-linked-turn-signals@1.0.0은 [본체 #77](https://github.com/narupilot/narupilot/pull/77)의 물리 레버 입력 조건을 정규화합니다. 램프 유지 신호는 터치와 고정 조작을 구별할 수 없습니다. 실제 차종별 레버 매핑과 송신은 미지원이며 패치 단독으로 차량을 조작하지 않습니다.
+
+## 현대 CAN FD Dev 표시 입력
+
+[speed-observation 1.2.0](../narupilot/patches/versions/speed-observation/1.2.0.patch)은 24개 명시 플랫폼과 CAN FD 플래그, PT DBC, 안전 구성의 일치 여부를 확인하고 순정 CanBus의 E-CAN을 반환합니다. ALT_BUTTONS는 0x1CF 부재에서 추론하므로 0x1AA 수신 증거로 쓰지 않습니다. 0xA0·0x1AA의 길이와 CRC, 카운터 및 유효 범위를 검증합니다. 연속성·신선도는 본체 관측기가 검사합니다.
+
+공개 CAN에서 DISTANCE_UNIT 비트와 무관하게 BYTE8을 km/h로 해석해 휠과 대조했습니다. 이 비트만으로 mph 원시 코드라고 추정하거나 이중 환산하지 않습니다. 표시 단위 변환은 본체 HUD에서 한 번 수행합니다. 계기 영상 대조는 미수행입니다. DBC 송신, CarState, 안전 코드에는 변경이 없습니다.

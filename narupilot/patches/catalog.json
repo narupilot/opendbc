@@ -23,6 +23,16 @@
           "approval": {
             "status": "experimental"
           }
+        },
+        {
+          "version": "1.2.0",
+          "file": "versions/speed-observation/1.2.0.patch",
+          "sha256": "fc2bd445a4bdf473f3c71a7213408652d97ed568a97c065e435142a1526ccf5c",
+          "source_commit": "aea87e4182798288159ae4d7c807a37356821d22",
+          "depends_on": [],
+          "approval": {
+            "status": "experimental"
+          }
         }
       ]
     },
