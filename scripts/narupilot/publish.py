@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 
 REPO = "narupilot/opendbc"
 FIELDS = ("channel", "source", "base", "parent_source", "patchset", "tree")
@@ -113,11 +114,17 @@ class GitHub:
     run("gh", "api", "--method", "PATCH", f"repos/{REPO}/releases/{release['id']}", "-F", "draft=false")
 
 
-def verify_release(gh, inputs, commit):
+def verify_release(gh, inputs, commit, *, published=False):
   tag = release_tag(inputs)
-  release = gh.release(tag)
-  if release is None:
-    raise RuntimeError("Release missing")
+  # GitHub may list the previous draft state immediately after a write.
+  for delay in (0, 1, 2, 4, 8):
+    if delay:
+      time.sleep(delay)
+    release = gh.release(tag)
+    if release is not None and (not published or not release["draft"]):
+      break
+  else:
+    raise RuntimeError("Release missing or publication not visible")
   if bool(release["prerelease"]) != (inputs["channel"] == "dev"):
     raise RuntimeError("Release prerelease flag mismatch")
   names = [a["name"] for a in release["assets"]]
@@ -237,7 +244,7 @@ def execute(inputs, gh=None):
     raise RuntimeError("Source branch changed before deployment")
   if release["draft"]:
     gh.publish(tag)
-    if verify_release(gh, inputs, commit)["draft"]:
+    if verify_release(gh, inputs, commit, published=True)["draft"]:
       raise RuntimeError("Release still a draft")
   if old != commit and (not old or run("git", "merge-base", "--is-ancestor", commit, old, check=False).returncode):
     if remote_ref(deploy_ref) != old or remote_ref(tag_ref) != commit:

@@ -11,6 +11,7 @@ concurrency:
 jobs:
   inspect:
     if: github.ref == 'refs/heads/main-source' && github.repository == 'narupilot/opendbc'
+    environment: narupilot-automation
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
@@ -20,13 +21,15 @@ jobs:
       - name: Verify accepted parent, hold and official pin
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/narupilot/verify_parent.sh | tee accepted.json
+        run: bash scripts/narupilot/verify_parent.sh > accepted.json
       - name: Replay and compare accepted pin
+        id: replay
         run: |
           git fetch --no-tags https://github.com/sunnypilot/opendbc.git refs/heads/master
           git config user.name narupilot
           git config user.email "github-actions[bot]@users.noreply.github.com"
           python3 scripts/narupilot/prepare_update.py accepted.json
+          if test -s candidate.bundle; then echo "propose=true" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
         with:
           name: accepted-opendbc
@@ -34,3 +37,15 @@ jobs:
             accepted.json
             candidate.bundle
           if-no-files-found: error
+      - name: Revalidate parent before proposal
+        if: steps.replay.outputs.propose == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/narupilot/verify_parent.sh > current.json
+          cmp accepted.json current.json
+      - name: Fast-forward mirror and open review
+        if: steps.replay.outputs.propose == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
+        run: bash scripts/narupilot/propose.sh
