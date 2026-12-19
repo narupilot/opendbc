@@ -16,7 +16,8 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.path == '.github/workflows/narupilot-ci.yml'
     runs-on: ubuntu-24.04
-    environment: narupilot-automation
+    outputs:
+      pr: ${{ steps.review.outputs.pr }}
     steps:
       - name: Inspect immutable event and GitHub PR data only
         id: review
@@ -40,11 +41,25 @@ jobs:
             jq -e --argjson pr "$pr" 'add | length>0 and length==$pr.changed_files and
               all(.[]; .status=="modified" and (.filename=="ROADMAP.md" or .filename=="docs/migration.md"))' >/dev/null || exit 0
           echo "pr=$number" >> "$GITHUB_OUTPUT"
-      - name: Request regular merge with protected checks
-        if: steps.review.outputs.pr != ''
+  merge:
+    needs: docs
+    if: needs.docs.outputs.pr != ''
+    runs-on: ubuntu-24.04
+    environment: narupilot-automation
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - name: Merge the inspected documentation head under strict base checks
         env:
-          GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
-          GH_REPO: narupilot/opendbc
-          NUMBER: ${{ steps.review.outputs.pr }}
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ needs.docs.outputs.pr }}
           HEAD: ${{ github.event.workflow_run.head_sha }}
-        run: gh pr merge "$NUMBER" --auto --merge --match-head-commit "$HEAD"
+          BASE: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+        run: |
+          set -euo pipefail
+          api="repos/narupilot/opendbc/pulls/$NUMBER"
+          gh api "$api" | jq -e --arg base "$BASE" --arg head "$HEAD" '
+            .state=="open" and .draft==false and .base.ref=="dev-source" and
+            .base.sha==$base and .head.sha==$head' >/dev/null
+          gh api -X PUT "$api/merge" -f sha="$HEAD" -f merge_method=merge | jq -e '.merged==true'
