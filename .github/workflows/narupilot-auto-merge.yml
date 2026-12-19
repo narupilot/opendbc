@@ -18,6 +18,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       pr: ${{ steps.review.outputs.pr }}
+      base: ${{ steps.review.outputs.base }}
     steps:
       - name: Inspect immutable event and GitHub PR data only
         id: review
@@ -27,19 +28,33 @@ jobs:
         run: |
           set -euo pipefail
           workflow=$(gh api "repos/$GH_REPO/actions/workflows/narupilot-ci.yml" --jq .id)
-          run=$(jq -ce .workflow_run "$GITHUB_EVENT_PATH")
-          jq -e --argjson w "$workflow" '.workflow_id==$w and (.pull_requests|length)==1' <<<"$run" >/dev/null || exit 0
+          id=$(jq -er '.workflow_run.id' "$GITHUB_EVENT_PATH")
+          run=$(gh api "repos/$GH_REPO/actions/runs/$id")
+          jq -e --argjson w "$workflow" --slurpfile event "$GITHUB_EVENT_PATH" '
+            .workflow_id==$w and .id==$event[0].workflow_run.id and
+            .run_attempt==$event[0].workflow_run.run_attempt and
+            .head_sha==$event[0].workflow_run.head_sha and .conclusion=="success" and
+            .head_repository.full_name=="narupilot/opendbc" and .event=="pull_request" and
+            .path==".github/workflows/narupilot-ci.yml"' <<<"$run" >/dev/null
+          jq -e '(.pull_requests|length)==1 and .pull_requests[0].base.ref=="dev-source" and
+            .pull_requests[0].head.sha==.head_sha' <<<"$run" >/dev/null || { echo "No unique dev PR"; exit 0; }
           number=$(jq -er '.pull_requests[0].number' <<<"$run")
           pr=$(gh api "repos/$GH_REPO/pulls/$number")
+          jq '[.state,.draft,.base.ref,.author_association,.changed_files]' <<<"$pr"
+          author=$(jq -er '.user.login | select(test("^[A-Za-z0-9-]+$"))' <<<"$pr")
+          gh api "repos/$GH_REPO/collaborators/$author/permission" |
+            jq -e '.permission=="admin" or .permission=="write"' >/dev/null || { echo "No author write permission"; exit 0; }
           jq -e --argjson run "$run" '
             .state=="open" and .draft==false and .head.repo.full_name=="narupilot/opendbc" and
             .base.ref=="dev-source" and .base.sha==$run.pull_requests[0].base.sha and
-            .head.sha==$run.head_sha and (.head.ref|startswith("codex/")) and
-            (.author_association=="OWNER" or .author_association=="MEMBER" or .author_association=="COLLABORATOR")
-          ' <<<"$pr" >/dev/null || exit 0
-          gh api --paginate --slurp "repos/$GH_REPO/pulls/$number/files?per_page=100" |
-            jq -e --argjson pr "$pr" 'add | length>0 and length==$pr.changed_files and
-              all(.[]; .status=="modified" and (.filename=="ROADMAP.md" or .filename=="docs/migration.md"))' >/dev/null || exit 0
+            .head.sha==$run.head_sha and (.head.ref|startswith("codex/"))
+          ' <<<"$pr" >/dev/null || { echo "Ineligible PR or moved base/head"; exit 0; }
+          jq -e '.changed_files==1 or .changed_files==2' <<<"$pr" >/dev/null || exit 0
+          files=$(gh api "repos/$GH_REPO/pulls/$number/files?per_page=100")
+          jq -c 'map([.filename,.status])' <<<"$files"
+          jq -e --argjson pr "$pr" 'length>0 and length==$pr.changed_files and
+              all(.[]; .status=="modified" and (.filename=="ROADMAP.md" or .filename=="docs/migration.md"))' <<<"$files" >/dev/null || { echo "Outside documentation allowlist"; exit 0; }
+          jq -er '"base="+.base.sha' <<<"$pr" >> "$GITHUB_OUTPUT"
           echo "pr=$number" >> "$GITHUB_OUTPUT"
   merge:
     needs: docs
@@ -55,7 +70,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ needs.docs.outputs.pr }}
           HEAD: ${{ github.event.workflow_run.head_sha }}
-          BASE: ${{ github.event.workflow_run.pull_requests[0].base.sha }}
+          BASE: ${{ needs.docs.outputs.base }}
         run: |
           set -euo pipefail
           api="repos/narupilot/opendbc/pulls/$NUMBER"
