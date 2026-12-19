@@ -10,7 +10,7 @@ def decode(address: int, data: bytes):
       return data[3] if data[3] < 255 else None
     packed = int.from_bytes(data, 'big')
     wheels = [((packed >> shift) & 0x7fff) * .01 for shift in (49, 34, 19, 4)]
-    return sum(wheels) / 4 if max(wheels) <= 200 and max(wheels)-min(wheels) < 3 else None
+    return sum(wheels) / 4 if max(wheels) <= 250 and max(wheels)-min(wheels) < 3 else None
   from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
   if (address, len(data)) not in ((0xA0, 24), (0x1AA, 16)):
     return None
@@ -24,4 +24,4 @@ def decode(address: int, data: bytes):
     code = project_cruise_buttons_alt({"BYTE8": data[8]})["CLU_SPEED"]
     return int(code) if code < 255 else None
   values = [(int.from_bytes(data[i:i+2], 'little') & 0x3fff) / 32 for i in (8, 10, 12, 14)]
-  return sum(values) / 4 if max(values) <= 200 and max(values)-min(values) < 3 else None
+  return sum(values) / 4 if max(values) <= 255 and max(values)-min(values) < 3 else None
