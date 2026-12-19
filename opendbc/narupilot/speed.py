@@ -17,6 +17,8 @@ def decode(address: int, data: bytes):
   if hkg_can_fd_checksum(address, None, bytearray(data)) != int.from_bytes(data[:2], "little"):
     return None
   if address == 0x1AA:
-    return data[8] if data[8] < 255 else None
+    from opendbc.narupilot.hyundai_speed import project_cruise_buttons_alt
+    code = project_cruise_buttons_alt({"BYTE8": data[8]})["CLU_SPEED"]
+    return int(code) if code < 255 else None
   values = [(int.from_bytes(data[i:i+2], 'little') & 0x3fff) / 32 for i in (8, 10, 12, 14)]
   return sum(values) / 4 if max(values) <= 200 and max(values)-min(values) < 3 else None
