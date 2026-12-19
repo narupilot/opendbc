@@ -23,7 +23,7 @@ class TestSpeedBounds(unittest.TestCase):
     self.assertIsNone(decode(464, honda_wheels([240., 240., 240., 243.])))
     bad = bytearray(honda_wheels([240.] * 4))
     bad[-1] ^= 1
-    self.assertIsNone(decode(464, bad))
+    self.assertIsNone(decode(464, bytes(bad)))
     self.assertEqual(observation(HONDA, 464, honda_wheels([250.] * 4), 1.), (250., 0, 0))
 
   def test_hyundai_fd_boundary_crc_and_spread(self):
@@ -35,12 +35,12 @@ class TestSpeedBounds(unittest.TestCase):
 
     data = frame([255.] * 4)
     self.assertEqual(decode(160, data), 255.)
-    self.assertEqual(observation(HYUNDAI_FD, 160, data, 1.)[0], 255.)
+    self.assertEqual(observation(HYUNDAI_FD, 160, data, 1.), (255., 0, 256))
     self.assertIsNone(decode(160, frame([255.03125] * 4)))
     self.assertIsNone(decode(160, frame([250., 250., 250., 253.])))
     bad = bytearray(data)
     bad[8] ^= 1
-    self.assertIsNone(decode(160, bad))
+    self.assertIsNone(decode(160, bytes(bad)))
     self.assertIsNone(decode(160, data[:-1]))
 
   def test_hyundai_can_and_mqb_boundaries(self):
@@ -50,9 +50,9 @@ class TestSpeedBounds(unittest.TestCase):
     def mqb(value):
       return round(value / .0075).to_bytes(2, "little") * 4
 
-    self.assertEqual(observation(HYUNDAI_CAN, 902, hyundai(255.), 1.)[0], 255.)
+    self.assertEqual(observation(HYUNDAI_CAN, 902, hyundai(255.), 1.), (255., 0, 16))
     self.assertIsNone(observation(HYUNDAI_CAN, 902, hyundai(255.03125), 1.))
-    self.assertAlmostEqual(observation(MQB, 178, mqb(255.), .32)[0], 255.)
+    self.assertEqual(observation(MQB, 178, mqb(255.), .32), (255., 0, 0))
     self.assertIsNone(observation(MQB, 178, mqb(255.0075), .32))
     self.assertIsNone(observation(HYUNDAI_CAN, 902, bytes.fromhex("0020")*3 + bytes.fromhex("6020"), 1.))
 

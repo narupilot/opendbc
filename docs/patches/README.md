@@ -7,4 +7,4 @@
 |[speed-observation@1.0.0](../../narupilot/patches/versions/speed-observation/1.0.0.patch)|—|—|`336fcbd5094bad7e764be4be9880d4db8dcbf174ceef537e94cd735eeb062173`|
 |[speed-observation@1.1.0](../../narupilot/patches/versions/speed-observation/1.1.0.patch)|—|—|`ab2f16131b1a9964642a747a5b4b7720405ef0c1df563d861f0d277b858966a2`|
 |[speed-observation@1.2.0](../../narupilot/patches/versions/speed-observation/1.2.0.patch)|—|—|`fc2bd445a4bdf473f3c71a7213408652d97ed568a97c065e435142a1526ccf5c`|
-|[speed-observation@1.2.1](../../narupilot/patches/versions/speed-observation/1.2.1.patch)|✓|—|`4caed3f52b4e312ebda47497981a6fdf7bf8a9fe43337e6c62a185e0114cc80b`|
+|[speed-observation@1.2.1](../../narupilot/patches/versions/speed-observation/1.2.1.patch)|✓|—|`d38e36a19b3851984352a91f7d67371678ffa51cde66970451c4e2eb8fbf4672`|
