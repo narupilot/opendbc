@@ -153,8 +153,24 @@ class LeadDistanceFilter:
     return value  # The packer rounds once at 0.1 m resolution.
 
 
+LEGACY_DISTANCE = object()
+
+
 def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_override, set_speed, hud_control,
-                       lead_data: LeadData, main_cruise_enabled, tuning, display_distance=None):
+                       lead_data: LeadData, main_cruise_enabled, tuning, display_distance=LEGACY_DISTANCE):
+  visible = lead_data.lead_visible
+  speed = lead_data.lead_rel_speed
+  if display_distance is LEGACY_DISTANCE:
+    distance = int(lead_data.lead_distance)
+  elif (display_distance is None or not 0.1 <= display_distance <= 204.5
+        or not 0.1 <= lead_data.lead_distance <= 204.5 or not -16.4 <= speed <= 34.7):
+    # Never fall back to an invalid raw distance while visibility is latched.
+    distance, visible = 204.6, False
+    if not -16.4 <= speed <= 34.7:
+      speed = 0.0
+  else:
+    distance = display_distance
+
   jerk = 5
   jn = jerk / 50
   if not enabled or gas_override:
@@ -173,10 +189,10 @@ def create_acc_control(packer, CAN, enabled, accel_last, accel, stopping, gas_ov
     "JerkLowerLimit": tuning.jerk_lower,
     "JerkUpperLimit": tuning.jerk_upper,
 
-    "ACC_ObjDist": int(lead_data.lead_distance) if display_distance is None else display_distance,
-    "ACC_ObjRelSpd": lead_data.lead_rel_speed,
-    "ObjValid": int(not lead_data.lead_visible),
-    "SCC_ObjSta": 0 if not (enabled and lead_data.lead_visible) else (1 if gas_override else 2),
+    "ACC_ObjDist": distance,
+    "ACC_ObjRelSpd": speed,
+    "ObjValid": int(not visible),
+    "SCC_ObjSta": 0 if not (enabled and visible) else (1 if gas_override else 2),
     "SET_ME_2": 0x4,
     "SET_ME_3": 0x3,
     "SET_ME_TMP_64": 0x64,
