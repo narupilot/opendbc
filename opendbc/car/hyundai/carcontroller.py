@@ -64,7 +64,7 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
     MadsCarController.__init__(self)
     LeadDataCarController.__init__(self, CP)
     self.lead_filter = hyundaicanfd.LeadDistanceFilter()
-    self.display_distance = None
+    self.display_distance = hyundaicanfd.LEGACY_DISTANCE
     LongitudinalController.__init__(self, CP, CP_SP)
     IntelligentCruiseButtonManagementInterface.__init__(self, CP, CP_SP)
     self.CAN = CanBus(CP)
@@ -81,11 +81,11 @@ class CarController(CarControllerBase, CcncCarController, EsccCarController, Lea
   def update(self, CC, CC_SP, CS, now_nanos):
     EsccCarController.update_escc(self, CS)
     LeadDataCarController.update_lead_data(self, CC_SP)
-    self.display_distance = None
+    self.display_distance = hyundaicanfd.LEGACY_DISTANCE
     if (self.CP.carFingerprint == CAR.HYUNDAI_IONIQ_5 and self.CP.openpilotLongitudinalControl
         and self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG and not self.CP.flags & HyundaiFlags.CANFD_CAMERA_SCC
         and not self.ESCC.enabled):
-      self.display_distance = self.lead_filter.update(now_nanos, self.lead_one, CC.enabled and self.lead_visible)
+      self.display_distance = self.lead_filter.update(now_nanos, self.lead_one, self.lead_visible)
     MadsCarController.update_mads(self, self.CP, CC, CC_SP, self.frame)
     if self.frame % 5 == 0:
       LongitudinalController.update_longitudinal(self, CC, CS)
