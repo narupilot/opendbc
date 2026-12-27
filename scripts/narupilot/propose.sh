@@ -20,8 +20,8 @@ test "$(remote upstream)" = "$(jq -er .mirror_sha accepted.json)"
 git merge-base --is-ancestor origin/upstream "$pin"
 existing=$(remote "$branch")
 if [[ -n "$existing" && "$existing" != "$candidate" ]]; then exit 1; fi
-# Never change the inventory of inherited workflows automatically.
-git diff --exit-code origin/upstream "$pin" -- .github/workflows
+# Recheck the exact reviewed inventory and the unchanged executable workflow tree.
+python3 scripts/narupilot/prepare_update.py accepted.json --check-candidate "$candidate"
 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push --atomic origin \
   "$pin:refs/heads/upstream" "$candidate:refs/heads/$branch"
 if [[ $(gh pr list --base dev-source --head "$branch" --state all --json number --jq length) == 0 ]]; then
