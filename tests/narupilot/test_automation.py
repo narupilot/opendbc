@@ -98,6 +98,8 @@ class Merge(unittest.TestCase):
               patch.object(gh,"git",return_value=TREE.encode()), patch.object(gh.time,"sleep")):
       m.start()
       self.addCleanup(m.stop)
+    # A simulated HTTP error must never appear as a real Actions warning.
+    self.trace = self.enterContext(patch.object(gh, "print", create=True))
     self.api = Mock()
     self.api.ci.return_value = ("success",83)
     self.api.tip.side_effect = lambda ref: {"dev-source":BASE, "main-source":TRUST}[ref]
@@ -113,6 +115,8 @@ class Merge(unittest.TestCase):
                                 self.pr,{"merged":True,"sha":MERGE},self.graph]
     self.assertEqual(self.merge(),MERGE)
     self.assertEqual(self.authorize.call_count,3)
+    warnings = [c.args[0] for c in self.trace.call_args_list if c.args[0].startswith("::warning::")]
+    self.assertEqual([w.split("HTTP ")[1].split(",")[0] for w in warnings], ["405","503"])
     writes = [c for c in self.api.api.call_args_list if len(c.args)>1]
     self.assertTrue(all(c.args[2] == {"merge_method":"merge","sha":HEAD} for c in writes))
 
