@@ -67,7 +67,7 @@ class GitHub:
     require(re.fullmatch("[a-zA-Z0-9-]+", user), "invalid reviewer")
     return self.api(f"collaborators/{user}/permission")["permission"]
 
-  def approved(self, pr, *, required=True):
+  def approved(self, pr, *, required=True, admin=False):
     """Ignore stale approvals. Outstanding change requests always block."""
     latest = {}
     for review in self.all(f"pulls/{pr['number']}/reviews"):
@@ -75,9 +75,10 @@ class GitHub:
         latest[review["user"]["login"].lower()] = review
     if any(r["state"] == "CHANGES_REQUESTED" for r in latest.values()):
       return False
+    allowed = ("admin",) if admin else ("admin", "write")
     return not required or any(r["state"] == "APPROVED" and r["commit_id"] == pr["head"]["sha"] and
                u != pr["user"]["login"].lower() and r["user"]["type"] == "User" and
-               self.permission(u) in ("admin", "write")
+               self.permission(u) in allowed
                for u, r in latest.items())
 
   def ci(self, head, *, pr=None, branch=None):

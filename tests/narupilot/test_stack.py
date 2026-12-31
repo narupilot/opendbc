@@ -127,6 +127,42 @@ class CatalogTest(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, "different from Dev"):
       validate_changes(self.old, new, "stable", different_dev)
 
+  def test_stable_needs_actual_dev_selection_and_cannot_stockpile_approvals(self):
+    for item in self.records["patches"]:
+      item["versions"][0]["approval"]["status"] = "approved"
+    self.save()
+    self.write(ROOT+"stable.series", "a@1.0.0\nb@1.0.0\n")
+    proposed = self.commit()
+    self.write(ROOT+"stable.series", "a@1.0.0\n")
+    inactive = self.commit()
+    self.git("checkout", "-q", "--detach", self.old)
+    self.write(ROOT+"dev.series", "a@1.0.0\n")
+    catalog_only = self.commit()
+    with self.assertRaisesRegex(ValueError, "not selected by verified Dev"):
+      validate_changes(self.old, proposed, "stable", catalog_only)
+    with self.assertRaisesRegex(ValueError, "unselected approval"):
+      validate_changes(self.old, inactive, "stable", self.old)
+
+  def test_stable_respects_dev_order_and_keeps_operations_separate(self):
+    self.records["patches"][1]["versions"][0]["depends_on"] = []
+    self.save()
+    dev = self.commit()
+    for item in self.records["patches"]:
+      item["versions"][0]["approval"]["status"] = "approved"
+    self.save()
+    self.write(ROOT+"stable.series", "a@1.0.0\nb@1.0.0\n")
+    approved = self.commit()
+    self.assertEqual(validate_changes(dev, approved, "stable", dev), ["a@1.0.0","b@1.0.0"])
+    self.write(ROOT+"stable.series", "b@1.0.0\na@1.0.0\n")
+    changed = self.commit()
+    with self.assertRaisesRegex(ValueError, "Stable patch order"):
+      validate_changes(approved, changed, "stable", dev)
+    self.git("checkout", "-q", "--detach", approved)
+    self.write("scripts/narupilot/check.py", "pass\n")
+    mixed = self.commit()
+    with self.assertRaisesRegex(ValueError, "mixed Stable and operations"):
+      validate_changes(dev, mixed, "stable", dev)
+
   def test_bad_dependencies_and_duplicate_json(self):
     self.records["patches"][0]["versions"][0]["depends_on"] = ["missing@1.0.0"]
     self.save()

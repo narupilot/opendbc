@@ -72,7 +72,7 @@ class Evidence(unittest.TestCase):
     api = gh.GitHub()
     review = dict(state="APPROVED",user={"login":"reviewer","type":"User"},commit_id=HEAD)
     for perm, reviews, expected in (
-      ("write",[review],True), ("read",[review],False),
+      ("write",[review],True), ("read",[review],False), ("admin",[review],True),
       ("admin",[dict(review,commit_id=BASE)],False),
       ("admin",[dict(review,user={"login":"Author","type":"User"})],False),
       ("admin",[review,dict(review,state="DISMISSED")],False),
@@ -81,6 +81,7 @@ class Evidence(unittest.TestCase):
       api.permission = Mock(return_value=perm)
       api.all = Mock(return_value=reviews)
       self.assertEqual(api.approved(pr),expected)
+      self.assertEqual(api.approved(pr, admin=True),expected and perm == "admin")
 
   def test_pagination_is_complete(self):
     api = gh.GitHub()
@@ -202,6 +203,89 @@ class Release(unittest.TestCase):
     with patch.object(releases,"run",return_value=json.dumps({"source_sha":BASE,"channel":"stable"})):
       with self.assertRaisesRegex(ValueError,"Stable"):
         releases.check_parent("stable",HEAD,BASE)
+
+  def test_stable_promotion_requires_verified_dev_and_never_masks_failed_ci(self):
+    api = Mock()
+    api.tip.return_value = HEAD
+    with patch.object(releases, "validate_changes", return_value=["a@1.0.0"]), \
+         patch.object(releases, "ensure_contract"), patch.object(releases, "oid", return_value=HEAD), \
+         patch.object(releases.publish, "verify_existing") as existing:
+      api.ci.return_value = ("success", 83)
+      releases.verify_promotion(api, BASE, MERGE)
+      api.ci.assert_called_once_with(HEAD, branch="dev-source")
+      for state in ("failure", "cancelled", "queued"):
+        api.ci.return_value = (state, 83)
+        with self.assertRaisesRegex(ValueError, "successful Dev CI"):
+          releases.verify_promotion(api, BASE, MERGE)
+      existing.assert_not_called()
+      api.tip.return_value = MERGE
+      with self.assertRaisesRegex(ValueError, "Dev source moved"):
+        releases.verify_promotion(api, BASE, MERGE)
+
+  def test_doc_only_dev_requires_matching_release_and_its_source_ci(self):
+    api = Mock()
+    api.tip.return_value = HEAD
+    with patch.object(releases, "validate_changes", return_value=["a@1.0.0"]) as check, \
+         patch.object(releases, "ensure_contract"), patch.object(releases, "oid", return_value=HEAD), \
+         patch.object(releases, "replay", return_value={"source": HEAD}), \
+         patch.object(releases.publish, "verify_existing", return_value=None) as existing, \
+         patch.object(releases, "published", return_value={"source": TRUST, "tag": "matching-tag"}):
+      api.ci.return_value = ("awaiting CI", None)
+      with self.assertRaisesRegex(ValueError, "no published Dev proof"):
+        releases.verify_promotion(api, BASE, MERGE)
+      existing.return_value = "matching-tag"
+      api.ci.side_effect = [("awaiting CI", None), ("failure", 62)]
+      with self.assertRaisesRegex(ValueError, "successful Dev CI"):
+        releases.verify_promotion(api, BASE, MERGE)
+      api.ci.side_effect = [("awaiting CI", None), ("success", 62)]
+      releases.verify_promotion(api, BASE, MERGE)
+      check.assert_called_with(BASE, MERGE, "stable", TRUST)
+      api.ci.assert_called_with(TRUST, branch="dev-source")
+
+  def test_stable_review_and_explicit_admin_decision_for_exact_merge(self):
+    pr = pull()
+    pr["base"]["ref"] = "main-source"
+    pr.update(merged=True, merged_at="now", merge_commit_sha=MERGE, merged_by=dict(type="User", login="release"))
+    api = Mock()
+    api.all.return_value = [pr]
+    api.api.return_value = pr
+    api.approved.return_value = False
+    api.permission.return_value = "admin"
+    with self.assertRaisesRegex(ValueError, "independent Stable"):
+      releases.stable_review(api, MERGE, HEAD)
+    api.approved.side_effect = lambda p, admin=False: not admin
+    releases.stable_review(api, MERGE, HEAD)
+    api.permission.return_value = "write"
+    with self.assertRaisesRegex(ValueError, "administrator decision"):
+      releases.stable_review(api, MERGE, HEAD)
+    api.approved.side_effect = None
+    api.approved.return_value = True
+    releases.stable_review(api, MERGE, HEAD)
+    with self.assertRaisesRegex(ValueError, "wrong Stable"):
+      releases.stable_review(api, MERGE, BASE)
+
+  def test_later_operations_commit_cannot_hide_pending_stable_promotion(self):
+    api = Mock()
+    api.tip.return_value = TREE
+    with patch.object(releases, "published", return_value={"source":BASE}), \
+         patch.object(releases, "oid", return_value=TREE), \
+         patch.object(releases, "parents", side_effect=[[BASE,HEAD], [MERGE,TREE]]), \
+         patch.object(releases, "git", side_effect=[f"{MERGE}\n{TRUST}".encode(), b"narupilot/patches/stable.series", b""]), \
+         patch.object(releases, "stable_review") as approval, patch.object(releases, "verify_promotion") as verify:
+      releases.verify_stable_history(api, TRUST)
+      approval.assert_called_once_with(api, MERGE, HEAD)
+      verify.assert_called_once_with(api, BASE, MERGE)
+
+  def test_dev_ci_rechecked_before_each_stable_write(self):
+    api = Mock()
+    with patch.object(releases,"trusted"), patch.object(releases,"oid",return_value=MERGE), \
+         patch.object(releases,"replay",return_value={"base":BASE,"parent_source":HEAD}), \
+         patch.object(releases,"check_parent"), patch.object(releases,"check_source", return_value=42), \
+         patch.object(releases.publish,"verify_existing",return_value=None), \
+         patch.object(releases.publish,"execute", side_effect=lambda inputs, authorize: authorize()), \
+         patch.object(releases,"verify_stable_history", side_effect=[None,ValueError("CI superseded")]):
+      with self.assertRaisesRegex(ValueError, "CI superseded"):
+        releases.publish_channel(api,"stable")
 
   def test_no_publication_without_current_source_ci(self):
     api = Mock()
