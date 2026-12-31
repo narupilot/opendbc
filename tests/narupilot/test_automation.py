@@ -67,6 +67,38 @@ class Evidence(unittest.TestCase):
     api.all = Mock(return_value=[dict(row, pull_requests=[])])
     self.assertNotEqual(api.ci(HEAD, pr=pr)[0], "success")
 
+  def test_rolling_pr_requires_actual_merge_parents_tree_and_all_checkouts(self):
+    pr = dict(pull(), merge_commit_sha=MERGE)
+    api = gh.GitHub()
+    api.tip = Mock(return_value=TRUST)
+    record = {"parents":[{"sha":TRUST},{"sha":HEAD}], "tree":{"sha":TREE}}
+    api.api = Mock(return_value=record)
+    with patch.object(gh, "git", side_effect=lambda command, *args:
+                      ((TRUST+"\n"+BASE) if command == "rev-list" else TREE).encode()):
+      bound = gh.current_pr(api, pr, TRUST, HEAD, ready=True)
+      self.assertEqual(bound["tested_base"], TRUST)
+      self.assertEqual(bound["base"]["sha"], BASE)
+      self.assertEqual(pr["base"]["sha"], BASE)
+      for bad in (dict(record, parents=[{"sha":BASE},{"sha":HEAD}]), dict(record, tree={"sha":HEAD})):
+        api.api.return_value = bad
+        self.assertIsNone(gh.current_pr(api, pr, TRUST, HEAD))
+      api.api.return_value = record
+      api.tip.return_value = HEAD
+      self.assertIsNone(gh.current_pr(api, pr, TRUST, HEAD))
+    matrix = jobs()
+    for item in matrix:
+      if item["name"] != gh.GATE:
+        item["steps"] = [{"name":"Verify PR checkout "+MERGE,"conclusion":"success"}]
+    api.all = Mock(side_effect=[[ci(pr)], matrix])
+    self.assertEqual(api.ci(HEAD, pr=bound), ("success",83))
+    for name in ("verify","suite (linux, ubuntu-24.04)"):
+      for steps in ([], [{"name":"Verify PR checkout "+BASE, "conclusion":"success"}],
+                    [{"name":"Verify PR checkout "+MERGE, "conclusion":"skipped"}]):
+        failed = copy.deepcopy(matrix)
+        next(j for j in failed if j["name"] == name)["steps"] = [{"name":"other","conclusion":"success"}, *steps]
+        api.all = Mock(side_effect=[[ci(pr)], failed])
+        self.assertEqual(api.ci(HEAD, pr=bound), ("stale CI base/head",83))
+
   def test_reviews_bind_exact_head_and_current_access(self):
     pr = pull()
     api = gh.GitHub()

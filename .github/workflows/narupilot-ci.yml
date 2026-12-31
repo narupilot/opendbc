@@ -23,12 +23,23 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify PR checkout ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        id: parents
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse "refs/remotes/origin/$GITHUB_BASE_REF")
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$base $PR_HEAD"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
       - name: Compare changed pin with the accepted parent
         if: github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TARGET: ${{ github.base_ref || github.ref_name }}
-          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PREVIOUS: ${{ steps.parents.outputs.base || github.event.before }}
         run: |
           set -euo pipefail
           file=narupilot/patches/baselines.json
@@ -51,7 +62,7 @@ jobs:
         if: (github.base_ref || github.ref_name) == 'main-source' && github.event_name != 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PREVIOUS: ${{ steps.parents.outputs.base || github.event.before }}
         run: |
           set -euo pipefail
           if git diff --quiet "$PREVIOUS" HEAD -- narupilot/patches; then exit 0; fi
@@ -63,7 +74,7 @@ jobs:
         id: replay
         env:
           TARGET: ${{ github.base_ref || github.ref_name }}
-          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PREVIOUS: ${{ steps.parents.outputs.base || github.event.before }}
         run: |
           set -euo pipefail
           case "$TARGET" in
@@ -98,6 +109,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify PR checkout ${{ github.sha }}
+        if: github.event_name == 'pull_request'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
         with:
           python-version: '3.12'

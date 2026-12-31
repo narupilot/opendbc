@@ -94,7 +94,16 @@ def check_run(api, event, trusted_sha):
             and pr["base"]["sha"] == pr_ref["base"]["sha"]
             and pr["base"]["ref"] == pr_ref["base"]["ref"]
             and pr["head"]["ref"] == pr_ref["head"]["ref"], "PR changed or closed")
-    refs = (trusted_sha, pr["base"]["sha"], pr["head"]["sha"])
+    live = api.request("branches/"+pr["base"]["ref"])["commit"]["sha"]
+    if live != pr["base"]["sha"]:
+      merge = pr.get("merge_commit_sha")
+      require(SHA.fullmatch(merge or ""), "no current test merge")
+      record = api.request("git/commits/"+merge)
+      require([item["sha"] for item in record["parents"]] == [live, run["head_sha"]] and
+              record["tree"]["sha"] == api.request("git/commits/"+run["head_sha"])["tree"]["sha"],
+              "protected base or PR test merge changed")
+      run["tested_merge"] = merge
+    refs = (trusted_sha, live, pr["head"]["sha"])
     runs = api.pages(f"actions/workflows/{WORKFLOW}/runs?event=pull_request&head_sha={run['head_sha']}", "workflow_runs")
     for other in runs:
       require(other["workflow_id"] == WORKFLOW and other["path"] == WORKFLOW_PATH, "unexpected workflow history")
@@ -144,6 +153,11 @@ def unassigned(api, job, run):
              (a.get("message") or "").splitlines()[:1] == [MISSING_RUNNER] for a in annotations)
 
 
+def checkout_proved(job, merge):
+  label = "Verify PR checkout " + merge
+  return [s["conclusion"] for s in job["steps"] if s.get("name") == label] == ["success"]
+
+
 def inspect_attempt(api, run, attempt):
   jobs = api.pages(f"actions/runs/{number(run['id'])}/attempts/{number(attempt)}/jobs", "jobs")
   require(jobs, "no job evidence")
@@ -172,6 +186,8 @@ def inspect_attempt(api, run, attempt):
         continue
     if conclusion == "success":
       require(job.get("runner_name") and job.get("steps"), "successful job lacks execution evidence")
+      if run.get("tested_merge") and name != GATE:
+        require(checkout_proved(job, run["tested_merge"]), "CI checkout differs from current test merge")
     elif conclusion in ("failure", "cancelled"):
       require(unassigned(api, job, run), "real or unverified job failure")
       missing.append(name)
@@ -182,6 +198,8 @@ def inspect_attempt(api, run, attempt):
     else:
       raise Blocked("cancelled or incomplete job")
   require(len(gates) <= 1, "duplicate gate")
+  if run.get("tested_merge") and attempt == 1:
+    require(any(j["name"] == "verify" and j["conclusion"] == "success" for j in jobs), "missing test merge proof")
   if missing:
     require(len(gates) == 1 and gates[0]["conclusion"] in ("failure", "cancelled"), "failed gate evidence missing")
     require(not skipped or "verify" in missing and all(SUITE.fullmatch(n) for n in skipped),
@@ -201,7 +219,8 @@ def recover(api, event, sha, env):
   # 재실행 직전에 PR, 최신 CI, 신뢰된 브랜치가 여전히 같은지 재확인한다.
   trusted(api, sha, env)
   current = check_run(api, event, sha)
-  require(current["id"] == run["id"] and current["run_attempt"] == run["run_attempt"], "run changed")
+  require(current["id"] == run["id"] and current["run_attempt"] == run["run_attempt"] and
+          current.get("tested_merge") == run.get("tested_merge"), "run changed")
   # 취소된 미배정 작업은 failed-jobs에 포함되지 않을 수 있어 전체 재실행한다.
   endpoint = "rerun" if cancelled else "rerun-failed-jobs"
   api.request(f"actions/runs/{number(run['id'])}/{endpoint}", "POST")

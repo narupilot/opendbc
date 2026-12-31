@@ -7,7 +7,7 @@ import re
 import subprocess
 
 import channel_index
-from github_ops import APIError, GitHub, REPO, checked_merge, same_pr, trusted
+from github_ops import APIError, GitHub, REPO, checked_merge, current_pr, same_pr, trusted
 from intake import SOURCE, ancestor as official_ancestor
 from patch_stack import ancestor, baselines, git, oid, replay, require
 from publish import verify_existing
@@ -141,8 +141,9 @@ def current_plan(api, kind, snapshot):
     return None
   state, run = "awaiting CI", None
   if prior == target:
-    if same_pr(pr, base, target):
-      state, run = api.ci(target, pr=pr)
+    bound = current_pr(api, pr, base, target)
+    if bound:
+      state, run = api.ci(target, pr=bound)
     else:
       state = "stale CI base/head"
   elif prior:
@@ -181,8 +182,15 @@ def body(plan):
   return "\n\n".join(lines)
 
 
+def current_proposal(api, pr, plan):
+  # Updating a managed header or retiring an older draft does not authorize a merge.
+  base, head, ref = plan["base"], plan["head"], plan["ref"]
+  return (pr["head"]["ref"] == ref and managed_base(pr, base, head) and
+          parents(head)[0] == base and api.tip("dev-source") == base and api.tip(ref) == head)
+
+
 def open_or_update(api, plan, owner):
-  ref, head, base = plan["ref"], plan["head"], plan["base"]
+  ref, head = plan["ref"], plan["head"]
   if not plan["pr"]:
     try:
       pr = api.api("pulls", "POST", dict(title=plan["title"], base="dev-source", head=ref, body=body(plan),
@@ -196,7 +204,7 @@ def open_or_update(api, plan, owner):
       pr = matches[0]
   else:
     pr = api.api("pulls/"+str(plan["pr"]))
-  require(pr["user"]["login"] == owner and pr["head"]["ref"] == ref and same_pr(pr, base, head),
+  require(pr["user"]["login"] == owner and current_proposal(api, pr, plan),
           "unrelated PR or refs moved after push")
   old = pr.get("body") or ""
   if old.startswith(MANAGED) and "<!-- /managed -->" in old:
@@ -228,7 +236,7 @@ def retire(api, plan, pr, owner):
             official_ancestor(SOURCE, info["parent_source"], plan["snapshot"]["source_sha"]),
             "superseded PR is not an ancestor")
     current = api.api(f"pulls/{pr['number']}")
-    require(same_pr(current, plan["base"], plan["head"]), "replacement changed")
+    require(current_proposal(api, current, plan), "replacement changed")
     api.api(f"pulls/{number}", "PATCH", dict(state="closed", body=old["body"]+f"\n\n후속 후보 #{pr['number']}"),
             credential=AUTOMATION)
     note(f"Superseded generated draft #{number} → #{pr['number']}")
