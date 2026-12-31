@@ -5,16 +5,17 @@
 
 ## Dev
 
-- 선택 기준선 [9f06a399733e](https://github.com/sunnypilot/opendbc/commit/9f06a399733e0532778ba18fa7b9e34360f95d9f)
-- 연결된 본체 원본 [0e8e02e89a44](https://github.com/sunnypilot/sunnypilot/commit/0e8e02e89a4498160d2221e86998b73d62416fb1)
-- [배포 커밋 20ea6738e131](https://github.com/narupilot/opendbc/commit/20ea6738e1318afbec2794c8c771ea13f9950431) · [릴리스](https://github.com/narupilot/opendbc/releases/tag/narupilot-dev-2dfd35b4fba1335f03b8d17aba4312b5ea405382d20892f4ec22befc9f8b04ae)
-- 배포 기준선 `9f06a399733e` · 본체 원본 `0e8e02e89a44`
+- 선택 기준선 [4009e8248ad4](https://github.com/sunnypilot/opendbc/commit/4009e8248ad44629c3fc2343e57a317c58772910)
+- 연결된 본체 원본 [8d2909868fdd](https://github.com/sunnypilot/sunnypilot/commit/8d2909868fddcf35fa9218047203219beb3e5c55)
+- [배포 커밋 0e88dcac7372](https://github.com/narupilot/opendbc/commit/0e88dcac7372d3ecb0216af8dabff85c915ea47d) · [릴리스](https://github.com/narupilot/opendbc/releases/tag/narupilot-dev-dd4fdf4ca60ce606bd4f032fed64f25f7fe254c953aef6363e99c4454afd0060)
+- 배포 기준선 `4009e8248ad4` · 본체 원본 `8d2909868fdd`
 
 | 패치 | 선택 | 배포 |
 |---|---|---|
 | [speed-observation@1.2.1](../../narupilot/patches/versions/speed-observation/1.2.1.patch) | ✓ | ✓ |
 | [hyundai-lead-display@1.0.0](../../narupilot/patches/versions/hyundai-lead-display/1.0.0.patch) | ✓ | ✓ |
 | [maneuver-linked-turn-signals@1.0.0](../../narupilot/patches/versions/maneuver-linked-turn-signals/1.0.0.patch) | ✓ | ✓ |
+| [hyundai-canfd-interceptor@1.0.0](../../narupilot/patches/versions/hyundai-canfd-interceptor/1.0.0.patch) | ✓ | ✓ |
 
 ## Stable
 
