@@ -1,0 +1,428 @@
+From 5af43c0960d9fb2337a89e1c0ed543431d83b2c3 Mon Sep 17 00:00:00 2001
+From: dltkddnr04 <37734227+dltkddnr04@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 23:10:32 +0900
+Subject: [PATCH] narupilot hyundai-canfd-interceptor@1.0.0
+
+Keep the observed 0x12A payload with one field per bit. Enforce the original steering checks independently on every allowed member of an LFA/LKAS pair.
+---
+ .../dbc/generator/hyundai/hyundai_canfd.dbc   |  5 +-
+ opendbc/safety/declarations.h                 | 18 ++--
+ opendbc/safety/lateral.h                      | 50 +++++-----
+ opendbc/safety/modes/hyundai_canfd.h          | 23 +++--
+ opendbc/safety/tests/libsafety/safety.c       | 10 +-
+ opendbc/safety/tests/test_defaults.py         |  2 +-
+ .../safety/tests/test_hyundai_canfd_paired.py | 92 +++++++++++++++++++
+ .../car/hyundai/adas_drv_interceptor.py       |  3 +-
+ .../tests/test_adas_drv_interceptor.py        | 31 ++++++-
+ 9 files changed, 183 insertions(+), 51 deletions(-)
+ create mode 100644 opendbc/safety/tests/test_hyundai_canfd_paired.py
+
+diff --git a/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc b/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc
+index 37f620c83756feb6338172188b925361f77c4997..886bb5ac662d2aa130d73339453b00c3afe1290b 100644
+--- a/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc
++++ b/opendbc/dbc/generator/hyundai/hyundai_canfd.dbc
+@@ -218,8 +218,9 @@ BO_ 298 LFA: 16 ADRV
+  SG_ FCA_ESA_CtrlSta : 101|1@1+ (1,0) [0|7] "" ADRV
+  SG_ NEW_SIGNAL_1 : 69|1@1+ (1,0) [0|1] "" XXX
+  SG_ NEW_SIGNAL_2 : 77|2@0+ (1,0) [0|3] "" XXX
+- SG_ NEW_SIGNAL_3 : 82|14@1+ (1,0) [0|16383] "" XXX
+- SG_ NEW_SIGNAL_4 : 96|8@1+ (1,0) [0|255] "" XXX
++ SG_ LFA_RAW_94_95 : 94|2@1+ (1,0) [0|3] "" XXX
++ SG_ LFA_RAW_96_100 : 96|5@1+ (1,0) [0|31] "" XXX
++ SG_ LFA_RAW_102_103 : 102|2@1+ (1,0) [0|3] "" XXX
+  SG_ Damping_Gain : 104|8@1+ (1,0) [0|255] "" CGW
+ 
+ BO_ 304 GEAR_SHIFTER: 16 XXX
+diff --git a/opendbc/safety/declarations.h b/opendbc/safety/declarations.h
+index 87313aaa9b83c1a2888f2fd4e14b48bdfb51b5a0..a20cab2be2ecbe54f7a4235d8b59dd6fe708d087 100644
+--- a/opendbc/safety/declarations.h
++++ b/opendbc/safety/declarations.h
+@@ -272,6 +272,16 @@ typedef enum {
+ 
+ typedef enum {HONDA_NIDEC, HONDA_BOSCH} HondaHw;
+ 
++// Command history is per steering stream. Measured torque and driver input are shared.
++typedef struct {
++  int desired_torque_last;       // last desired steer torque
++  int rt_torque_last;            // last desired torque for real time check
++  int valid_steer_req_count;     // counter for steer request bit matching non-zero torque
++  int invalid_steer_req_count;   // counter to allow multiple frames of mismatching torque request bit
++  uint32_t ts_torque_check_last;
++  uint32_t ts_steer_req_mismatch_last;  // last timestamp steer req was mismatched with torque
++} TorqueSteeringState;
++
+ // for safety modes with curvature steering control
+ typedef struct {
+   int desired_last;
+@@ -303,14 +313,10 @@ typedef struct {
+   bool safety_rx_checks_invalid;
+ 
+   // for safety modes with torque steering control
+-  int desired_torque_last;       // last desired steer torque
+-  int rt_torque_last;            // last desired torque for real time check
+-  int valid_steer_req_count;     // counter for steer request bit matching non-zero torque
+-  int invalid_steer_req_count;   // counter to allow multiple frames of mismatching torque request bit
++  TorqueSteeringState torque_state;
++  TorqueSteeringState hyundai_canfd_lkas;
+   struct sample_t torque_meas;       // last 6 motor torques produced by the eps
+   struct sample_t torque_driver;     // last 6 driver torques measured
+-  uint32_t ts_torque_check_last;
+-  uint32_t ts_steer_req_mismatch_last;  // last timestamp steer req was mismatched with torque
+ 
+   // state for controls_allowed timeout logic
+   bool heartbeat_engaged;             // openpilot enabled, passed in heartbeat USB command
+diff --git a/opendbc/safety/lateral.h b/opendbc/safety/lateral.h
+index 2e635a0d066596d4ebcbf86120984854a3600c3c..61e6d89c8a0703ae88ee386ce8877309f3513e1c 100644
+--- a/opendbc/safety/lateral.h
++++ b/opendbc/safety/lateral.h
+@@ -71,7 +71,7 @@ static bool rt_torque_rate_limit_check(int val, int val_last, const int MAX_RT_D
+ }
+ 
+ // Safety checks for torque-based steering commands
+-static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const TorqueSteeringLimits limits) {
++static bool steer_torque_cmd_checks_state(int desired_torque, bool steer_req, const TorqueSteeringLimits limits, TorqueSteeringState *state) {
+   bool violation = false;
+   uint32_t ts = safety_ts;
+ 
+@@ -90,22 +90,22 @@ static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const To
+ 
+     // *** torque rate limit check ***
+     const bool rate_violation = (limits.type == TorqueDriverLimited) ?
+-      driver_limit_check(desired_torque, safety.desired_torque_last, &safety.torque_driver,
++      driver_limit_check(desired_torque, state->desired_torque_last, &safety.torque_driver,
+                          max_torque, limits.max_rate_up, limits.max_rate_down,
+                          limits.driver_torque_allowance, limits.driver_torque_multiplier) :
+-      dist_to_meas_check(desired_torque, safety.desired_torque_last, &safety.torque_meas,
++      dist_to_meas_check(desired_torque, state->desired_torque_last, &safety.torque_meas,
+                          limits.max_rate_up, limits.max_rate_down, limits.max_torque_error);
+-    safety.desired_torque_last = desired_torque;
++    state->desired_torque_last = desired_torque;
+ 
+     // *** torque real time rate limit check ***
+-    const bool rt_violation = rt_torque_rate_limit_check(desired_torque, safety.rt_torque_last, limits.max_rt_delta);
++    const bool rt_violation = rt_torque_rate_limit_check(desired_torque, state->rt_torque_last, limits.max_rt_delta);
+     violation = torque_limit_violation || rate_violation || rt_violation;
+ 
+     // every RT_INTERVAL set the new limits
+-    uint32_t ts_elapsed = safety_get_ts_elapsed(ts, safety.ts_torque_check_last);
++    uint32_t ts_elapsed = safety_get_ts_elapsed(ts, state->ts_torque_check_last);
+     if (ts_elapsed > MAX_RT_INTERVAL) {
+-      safety.rt_torque_last = desired_torque;
+-      safety.ts_torque_check_last = ts;
++      state->rt_torque_last = desired_torque;
++      state->ts_torque_check_last = ts;
+     }
+   }
+ 
+@@ -124,46 +124,50 @@ static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const To
+ 
+   } else {
+     if (steer_req_mismatch) {
+-      if (safety.invalid_steer_req_count == 0) {
++      if (state->invalid_steer_req_count == 0) {
+         // disallow torque cut if not enough recent matching steer_req messages
+-        if (safety.valid_steer_req_count < limits.min_valid_request_frames) {
++        if (state->valid_steer_req_count < limits.min_valid_request_frames) {
+           violation = true;
+         }
+ 
+         // or we've cut torque too recently in time
+-        uint32_t ts_elapsed = safety_get_ts_elapsed(ts, safety.ts_steer_req_mismatch_last);
++        uint32_t ts_elapsed = safety_get_ts_elapsed(ts, state->ts_steer_req_mismatch_last);
+         if (ts_elapsed < limits.min_valid_request_rt_interval) {
+           violation = true;
+         }
+       } else {
+         // or we're cutting more frames consecutively than allowed
+-        if (safety.invalid_steer_req_count >= limits.max_invalid_request_frames) {
++        if (state->invalid_steer_req_count >= limits.max_invalid_request_frames) {
+           violation = true;
+         }
+       }
+ 
+-      safety.valid_steer_req_count = 0;
+-      safety.ts_steer_req_mismatch_last = ts;
+-      safety.invalid_steer_req_count = safety_min_int(safety.invalid_steer_req_count + 1, limits.max_invalid_request_frames);
++      state->valid_steer_req_count = 0;
++      state->ts_steer_req_mismatch_last = ts;
++      state->invalid_steer_req_count = safety_min_int(state->invalid_steer_req_count + 1, limits.max_invalid_request_frames);
+     } else {
+-      safety.valid_steer_req_count = safety_min_int(safety.valid_steer_req_count + 1, limits.min_valid_request_frames);
+-      safety.invalid_steer_req_count = 0;
++      state->valid_steer_req_count = safety_min_int(state->valid_steer_req_count + 1, limits.min_valid_request_frames);
++      state->invalid_steer_req_count = 0;
+     }
+   }
+ 
+   // reset to 0 if either controls is not allowed or there's a violation
+   if (violation || !(safety.controls_allowed || safety.controls_allowed_lateral)) {
+-    safety.valid_steer_req_count = 0;
+-    safety.invalid_steer_req_count = 0;
+-    safety.desired_torque_last = 0;
+-    safety.rt_torque_last = 0;
+-    safety.ts_torque_check_last = ts;
+-    safety.ts_steer_req_mismatch_last = ts;
++    state->valid_steer_req_count = 0;
++    state->invalid_steer_req_count = 0;
++    state->desired_torque_last = 0;
++    state->rt_torque_last = 0;
++    state->ts_torque_check_last = ts;
++    state->ts_steer_req_mismatch_last = ts;
+   }
+ 
+   return violation;
+ }
+ 
++static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const TorqueSteeringLimits limits) {
++  return steer_torque_cmd_checks_state(desired_torque, steer_req, limits, &safety.torque_state);
++}
++
+ static bool rt_angle_rate_limit_check(AngleSteeringLimits limits) {
+   bool violation = false;
+   uint32_t ts = safety_ts;
+diff --git a/opendbc/safety/modes/hyundai_canfd.h b/opendbc/safety/modes/hyundai_canfd.h
+index e6ddfb885cd23696f99dab4997142002d82a670e..fa7418227f9e160f2b13598536f43f173dbe2ac0 100644
+--- a/opendbc/safety/modes/hyundai_canfd.h
++++ b/opendbc/safety/modes/hyundai_canfd.h
+@@ -65,10 +65,6 @@
+ #define HYUNDAI_CANFD_SCC_ADDR_CHECK(scc_bus)                                                                            \
+   {.msg = {{0x1a0, (scc_bus), 32, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
+ 
+-static unsigned int hyundai_canfd_get_lka_addr(void) {
+-  return safety_setup.hyundai_canfd_lka_steer_msg_alt ? 0x110U : 0x50U;
+-}
+-
+ static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
+   uint8_t ret = 0;
+   if (GET_LEN(msg) == 8U) {
+@@ -169,14 +165,17 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
+ 
+   bool tx = true;
+ 
+-  // steering
+-  const bool lka_steering = safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_longitudinal && !safety_setup.hyundai_canfd_adas_drv_interceptor;
+-  const unsigned int steer_addr = lka_steering ? hyundai_canfd_get_lka_addr() : 0x12aU;
+-  if (msg->addr == steer_addr) {
+-    int desired_torque = from_offset((GET_BYTES_LE(msg, 5, 2) >> 1U) & 0x7FFU, 1024);
+-    bool steer_req = GET_BIT(msg, 52U);
+-
+-    if (steer_torque_cmd_checks(desired_torque, steer_req, HYUNDAI_CANFD_STEERING_LIMITS)) {
++  // The TX allowlist selects the bus, length and LKAS variant. Check every
++  // steering frame it admits, including both copies when the car sends a pair.
++  const bool lkas = (msg->addr == 0x50U) || (msg->addr == 0x110U);
++  if (lkas || (msg->addr == 0x12AU)) {
++    const int desired_torque = from_offset((GET_BYTES_LE(msg, 5, 2) >> 1U) & 0x7FFU, 1024);
++    const bool steer_req = GET_BIT(msg, 52U);
++
++    // A pair must not advance the rate or steer-request history twice.
++    const bool secondary = lkas && (safety_setup.hyundai_longitudinal || safety_setup.hyundai_canfd_adas_drv_interceptor);
++    TorqueSteeringState *history = secondary ? &safety.hyundai_canfd_lkas : &safety.torque_state;
++    if (steer_torque_cmd_checks_state(desired_torque, steer_req, HYUNDAI_CANFD_STEERING_LIMITS, history)) {
+       tx = false;
+     }
+   }
+diff --git a/opendbc/safety/tests/libsafety/safety.c b/opendbc/safety/tests/libsafety/safety.c
+index baf3eec9fe35fea82552026ecdea22f4615f8e6a..fb847c5612de95313360888663f7c3497c0f9007 100644
+--- a/opendbc/safety/tests/libsafety/safety.c
++++ b/opendbc/safety/tests/libsafety/safety.c
+@@ -221,11 +221,11 @@ int get_torque_driver_max(void){
+ }
+ 
+ void set_rt_torque_last(int t){
+-  SAFETY_SET(rt_torque_last, t);
++  SAFETY_SET(torque_state.rt_torque_last, t);
+ }
+ 
+ void set_desired_torque_last(int t){
+-  SAFETY_SET(desired_torque_last, t);
++  SAFETY_SET(torque_state.desired_torque_last, t);
+ }
+ 
+ void set_desired_angle_last(int t){
+@@ -412,9 +412,9 @@ void init_tests(void){
+   safety_param_sp(0);
+   set_timer(0);
+   timer_step = 0;
+-  SAFETY_SET(ts_steer_req_mismatch_last, 0);
+-  SAFETY_SET(valid_steer_req_count, 0);
+-  SAFETY_SET(invalid_steer_req_count, 0);
++  SAFETY_SET(torque_state.ts_steer_req_mismatch_last, 0);
++  SAFETY_SET(torque_state.valid_steer_req_count, 0);
++  SAFETY_SET(torque_state.invalid_steer_req_count, 0);
+ 
+   // assumes autopark on safety mode init to avoid a fault. get rid of that for testing
+   SAFETY_SET(tesla_autopark, false);
+diff --git a/opendbc/safety/tests/test_defaults.py b/opendbc/safety/tests/test_defaults.py
+index ce2e9e3912e402b5300a7233ba5b0da2c710be75..83d752fc27b702001fa4207b61997cae79af9d72 100755
+--- a/opendbc/safety/tests/test_defaults.py
++++ b/opendbc/safety/tests/test_defaults.py
+@@ -146,7 +146,7 @@ class TestSafetyRedundancy(common.SafetyTestBase):
+   def test_same_time(self):
+     ford_lat = common.CANPackerSafety("ford_lincoln_base_pt").make_can_msg_safety("LateralMotionControl", 0, {"LatCtl_D_Rq": 1})
+     steering = {
+-      CarParams.SafetyModel.hyundai: (common.make_msg(0, 0x340), lambda s: s.ts_torque_check_last),
++      CarParams.SafetyModel.hyundai: (common.make_msg(0, 0x340), lambda s: s.torque_state.ts_torque_check_last),
+       CarParams.SafetyModel.tesla: (common.make_msg(0, 0x488, dat=b"\x40\x00\x20\x00"), lambda s: s.ts_angle_check_last),
+       CarParams.SafetyModel.ford: (ford_lat, lambda s: s.curvature_state.ts_check_last),
+     }
+diff --git a/opendbc/safety/tests/test_hyundai_canfd_paired.py b/opendbc/safety/tests/test_hyundai_canfd_paired.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..61b0b52a0653042874f28648767a34f8e4fec6be
+--- /dev/null
++++ b/opendbc/safety/tests/test_hyundai_canfd_paired.py
+@@ -0,0 +1,92 @@
++"""Hyundai CAN FD paired steering, tested through the same compiled TX hook as the primary stream."""
++import unittest
++
++from opendbc.car.hyundai.values import HyundaiSafetyFlags
++from opendbc.car.structs import CarParams
++from opendbc.safety.tests.common import CANPackerSafety
++from opendbc.safety.tests.libsafety import libsafety_py
++from opendbc.sunnypilot.car.hyundai.values import HyundaiSafetyFlagsSP
++
++
++class TestPairedSteering(unittest.TestCase):
++  def setUp(self):
++    self.safety = libsafety_py.libsafety
++    self.packer = CANPackerSafety("hyundai_canfd_generated")
++
++  def tearDown(self):
++    self.assertFalse(self.safety.safety_redundancy_fault)
++    self.safety.set_current_safety_param_sp(0)
++
++  def configure(self, alt=False, long=False, ccnc=False, interceptor=True):
++    flags = HyundaiSafetyFlags
++    sp = HyundaiSafetyFlagsSP
++    param = flags.CANFD_LKA_STEER_MSG | flags.EV_GAS | (flags.LONG if long else 0) | (flags.CANFD_LKA_STEER_MSG_ALT if alt else 0)
++    self.safety.set_current_safety_param_sp((sp.ADAS_DRV_ECU_INTERCEPTOR if interceptor else 0) | (sp.CCNC if ccnc else 0))
++    self.assertEqual(self.safety.set_safety_hooks(CarParams.SafetyModel.hyundaiCanfd, param), 0)
++    self.safety.init_tests()
++    self.lkas = "LKAS_ALT" if alt else "LKAS"
++
++  def send(self, name, torque, req=True, bus=None):
++    msg = self.packer.make_can_msg_safety(name, int(name == "LFA") if bus is None else bus, {"StrTqReqVal": torque, "ActToiSta": int(req)})
++    allowed = self.safety.safety_tx_hook(msg)
++    self.assertFalse(self.safety.safety_redundancy_fault)
++    return allowed
++
++  def test_paired_routes(self):
++    for interceptor, alt, longitudinal in [(True, a, b) for a in (False, True) for b in (False, True)] + [(False, False, True)]:
++      for ccnc in (False, True):
++        with self.subTest(interceptor=interceptor, alt=alt, longitudinal=longitudinal, ccnc=ccnc):
++          self.configure(alt, longitudinal, ccnc, interceptor)
++          self.assertFalse(self.send("LKAS" if alt else "LKAS_ALT", 0, False))
++          for name in ("LFA", self.lkas):
++            self.assertFalse(self.send(name, 0, False, bus=int(name != "LFA")))
++            self.assertTrue(self.send(name, 0, False))
++            for torque in (-400, -1, 1, 400):
++              self.assertFalse(self.send(name, torque))
++          self.safety.set_controls_allowed_lateral(True)
++          for torque in (2, 4, 6):
++            self.assertTrue(self.send("LFA", torque))
++            self.assertTrue(self.send(self.lkas, torque))
++          self.safety.set_controls_allowed_lateral(False)
++          self.assertFalse(self.send("LFA", 6))
++          self.assertFalse(self.send(self.lkas, 6))
++
++  def test_independent_rate_limits(self):
++    for alt in (False, True):
++      for sign in (1, -1):
++        with self.subTest(alt=alt, sign=sign):
++          self.configure(alt)
++          self.safety.set_controls_allowed(True)
++          self.assertTrue(self.send("LFA", 2 * sign))
++          self.assertFalse(self.send(self.lkas, 4 * sign))
++          self.assertTrue(self.send("LFA", 4 * sign))
++          self.assertTrue(self.send(self.lkas, 2 * sign))
++          self.assertFalse(self.send("LFA", 7 * sign))
++          self.assertTrue(self.send(self.lkas, 4 * sign))
++          for magnitude in range(6, 113, 2):
++            self.assertTrue(self.send(self.lkas, magnitude * sign))
++          self.assertFalse(self.send(self.lkas, 113 * sign))
++          self.safety.set_torque_driver(-400 * sign, -400 * sign)
++          self.assertFalse(self.send(self.lkas, sign))
++
++  def test_request_cuts_count_pairs_once(self):
++    for count in (88, 89):
++      for interceptor in (False, True):
++        with self.subTest(count=count, interceptor=interceptor):
++          self.configure(long=not interceptor, interceptor=interceptor)
++          self.safety.set_controls_allowed(True)
++          for i in range(count):
++            self.safety.set_timer(i * 10000)
++            for name in ("LFA", self.lkas):
++              self.assertTrue(self.send(name, 1))
++          for cut in range(3):
++            self.safety.set_timer((count + cut) * 10000)
++            for name in ("LFA", self.lkas):
++              self.assertEqual(self.send(name, 1, False), count == 89 and cut < 2)
++          self.configure(long=not interceptor, interceptor=interceptor)
++          self.safety.set_controls_allowed(True)
++          self.assertFalse(self.send(self.lkas, 3))
++
++
++if __name__ == "__main__":
++  unittest.main()
+diff --git a/opendbc/sunnypilot/car/hyundai/adas_drv_interceptor.py b/opendbc/sunnypilot/car/hyundai/adas_drv_interceptor.py
+index 9443f00b90672d8e0293fe78575fffaea9018a36..a6ed7c6927452d6225691d0995b4728aedf8fb94 100644
+--- a/opendbc/sunnypilot/car/hyundai/adas_drv_interceptor.py
++++ b/opendbc/sunnypilot/car/hyundai/adas_drv_interceptor.py
+@@ -54,7 +54,8 @@ def create_lfa(packer, CAN, lfa, enabled, lat_active, apply_torque, lfa_button):
+     "LKA_SysWrn": 0,
+     "LKA_HndsoffSnd": 0,
+     "LKA_StrSnd": 0,
+-    "FCA_ESA_CtrlSta": 0,
++    # Before the LFA split the raw byte overwrote this bit. Keep the received status on the wire.
++    "FCA_ESA_CtrlSta": lfa.get("FCA_ESA_CtrlSta", 0),
+     "Damping_Gain": 100,
+     "LFA_BUTTON": 1 if lfa_button else 0,
+   })
+diff --git a/opendbc/sunnypilot/car/hyundai/tests/test_adas_drv_interceptor.py b/opendbc/sunnypilot/car/hyundai/tests/test_adas_drv_interceptor.py
+index e76f52972f564c6ac6412c022778af9c7535d30c..70686a13715acd9083887c70dd0f076c57fbf342 100644
+--- a/opendbc/sunnypilot/car/hyundai/tests/test_adas_drv_interceptor.py
++++ b/opendbc/sunnypilot/car/hyundai/tests/test_adas_drv_interceptor.py
+@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
+ """
+ import unittest
+ 
+-from opendbc.can import CANPacker
++from opendbc.can import CANPacker, CANParser
+ from opendbc.car import Bus, gen_empty_fingerprint, structs
+ from opendbc.car.hyundai.hyundaicanfd import CanBus
+ from opendbc.car.hyundai.interface import CarInterface
+@@ -45,6 +45,35 @@ class TestAdasDrvInterceptor(unittest.TestCase):
+           sends = CI.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 0)[1]
+           self.assertEqual([(bus, 0x4F if long else 0x03)], [(src, dat[7]) for addr, dat, src in sends if addr == 0x1256])
+ 
++  def test_lfa_round_trip(self):
++    # All 22 bits from the two upstream raw aliases have one owner each.
++    # Exercise real parsing, the intercepted state, actuator output and CRC.
++    for bus, offset in ((ACAN, 0), (ECAN, 0x2000)):
++      ci = self._interface((bus,))
++      dbc = DBC[ci.CP.carFingerprint][Bus.pt]
++      packer = CANPacker(dbc)
++      output = CANParser(dbc, [("LFA", 100)], ECAN)
++      for i, bits in enumerate([0, (1 << 22) - 1, *(1 << k for k in range(22))]):
++        with self.subTest(bus=bus, bits=bits):
++          fields = {
++            "Info_PedtrnDst": bits & 7, "ELK_SysFlrSta": (bits >> 3) & 31, "ELK_SymbDisp": (bits >> 8) & 7,
++            "FCA_ESA_WrnSta": (bits >> 11) & 1, "LFA_RAW_94_95": (bits >> 12) & 3,
++            "LFA_RAW_96_100": (bits >> 14) & 31, "FCA_ESA_CtrlSta": (bits >> 19) & 1, "LFA_RAW_102_103": bits >> 20,
++          }
++          addr, data, _ = packer.make_can_msg("LFA", bus, fields)
++          self.assertEqual(addr, 0x12A)
++          self.assertEqual(int.from_bytes(data, "little") >> 82 & 0x3FFFFF, bits)
++          now = (i + 1) * 10_000_000
++          ci.update([(now, [(addr + offset, data, bus)])])
++          for key, value in fields.items():
++            self.assertEqual(ci.CS.adas_drv_lfa[key], value)
++          sends = ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), now)[1]
++          lfa, = [m for m in sends if m[0] == addr]
++          self.assertEqual(output.update([(now, [lfa])]), {addr})
++          self.assertEqual(int.from_bytes(lfa[1], "little") >> 82 & 0x3FFFFF, bits)
++          self.assertEqual(output.vl["LFA"]["StrTqReqVal"], 0)
++          self.assertEqual(output.vl["LFA"]["ActToiSta"], 0)
++
+   def test_parser(self):
+     for ccnc, msg, attr in ((True, "CCNC_0x161", "msg_161"), (False, "LFAHDA_CLUSTER", "msg_1e0")):
+       for bus, offset in ((ACAN, 0), (ECAN, 0x2000)):
