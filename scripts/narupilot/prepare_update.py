@@ -2,9 +2,11 @@
 import argparse
 import json
 import os
+import subprocess
+import tempfile
 from pathlib import Path
 
-from patch_stack import OPS, PREFIXES, ROOT, files, git, oid, read, replay, require
+from patch_stack import OPS, PREFIXES, ROOT, baselines, files, git, oid, replay, require, validate_changes
 
 
 def tree(rows):
@@ -52,41 +54,71 @@ def operations(current, upstream):
   return ops
 
 
-def prepare(snapshot):
+def commit(product, parents, subject):
+  stamp = git("show", "-s", "--format=%ct", parents[0]).decode().strip()
+  env = os.environ.copy()
+  for prefix in ("GIT_AUTHOR_", "GIT_COMMITTER_"):
+    env.update({prefix+"NAME": "narupilot", prefix+"EMAIL": "github-actions[bot]@users.noreply.github.com",
+                prefix+"DATE": "@"+stamp+" +0000"})
+  args = ["git", "-c", "commit.gpgsign=false", "commit-tree", product]
+  for parent in parents:
+    args.extend(("-p", parent))
+  return subprocess.check_output([*args, "-m", subject], env=env).decode().strip()
+
+
+def write_tree(rows):
+  # Alternate index only during plumbing. Never leak it to git-am's fresh repo.
+  with tempfile.TemporaryDirectory() as tmp:
+    previous = os.environ.get("GIT_INDEX_FILE")
+    try:
+      os.environ["GIT_INDEX_FILE"] = str(Path(tmp)/"index")
+      return tree(rows)
+    finally:
+      if previous is None:
+        del os.environ["GIT_INDEX_FILE"]
+      else:
+        os.environ["GIT_INDEX_FILE"] = previous
+
+
+def candidate(old, info, predecessor=None):
+  """Rebuild even historical proposals from the protected parent, never from a PR's files."""
+  new = info["base"]
+  config = baselines(old)
+  git("merge-base", "--is-ancestor", config["dev"]["base"], new)
+  config["dev"] = info
+  source = files(new)
+  ops = operations(files(old), source)
+  ops[ROOT+"baselines.json"] = blob((json.dumps(config, indent=2)+"\n").encode())
+  ops["docs/README.upstream.md"] = source["README.md"]
+  seed = commit(write_tree(ops), [old], "Rehearse pin")
+  product = replay(seed, "dev", verify=False)
+  merged = write_tree({**files(product["tree"]), **ops})
+  parents = [old, new] + ([predecessor] if predecessor else [])
+  return commit(merged, parents, "Integrate accepted opendbc "+new)
+
+
+def prepare(snapshot, predecessor=None):
   old = oid("origin/dev-source")
   new = oid(snapshot["opendbc_sha"])
   require(snapshot["mirror_sha"] == oid("origin/upstream"), "stale mirror")
-  git("merge-base","--is-ancestor",snapshot["mirror_sha"],new)
-  config = json.loads(read(old,ROOT+"baselines.json"))
-  git("merge-base","--is-ancestor",config["dev"]["base"],new)
-  info = dict(base=new,parent_source=snapshot["source_sha"])
-  if config["dev"] == info:
+  require(snapshot["dev_sha"] == old, "stale dev-source")
+  git("merge-base", "--is-ancestor", snapshot["mirror_sha"], new)
+  info = dict(base=new, parent_source=snapshot["source_sha"])
+  if baselines(old)["dev"] == info:
     print("No dev pin change")
-    return
-  config["dev"] = info
+    return None
   check_workflows(snapshot)
-  source = files(new)
-  ops = operations(files(old), source)
-  ops[ROOT+"baselines.json"] = blob((json.dumps(config,indent=2)+"\n").encode())
-  ops["docs/README.upstream.md"] = source["README.md"]
-  seed = git("commit-tree",tree(ops),"-p",old,"-m","Rehearse pin").decode().strip()
-  index = os.environ.pop("GIT_INDEX_FILE")
-  product = replay(seed, "dev", verify=False)
-  os.environ["GIT_INDEX_FILE"] = index
-  merged = tree({**files(product["tree"]),**ops})
-  stamp = git("show","-s","--format=%ct",old).decode().strip()
-  os.environ["GIT_AUTHOR_DATE"] = os.environ["GIT_COMMITTER_DATE"] = "@"+stamp+" +0000"
-  rev = git("commit-tree",merged,"-p",old,"-p",new,"-m","Integrate accepted opendbc "+new).decode().strip()
-  os.environ.pop("GIT_INDEX_FILE")
-  replay(rev,"dev")
+  rev = candidate(old, info, predecessor)
+  validate_changes(old, rev, "dev", old)
+  result = replay(rev, "dev")
   check_workflows(snapshot, rev)
-  git("update-ref","refs/heads/candidate",rev)
-  git("bundle","create","candidate.bundle","refs/heads/candidate","^"+old)
-  print(json.dumps({"previous":old,"commit":rev,**info}))
+  git("update-ref", "refs/heads/candidate", rev)
+  git("bundle", "create", "candidate.bundle", "refs/heads/candidate", "^"+old)
+  print(json.dumps({"previous": old, "commit": rev, **result}))
+  return rev
 
 
 if __name__ == "__main__":
-  import tempfile
   parser = argparse.ArgumentParser()
   parser.add_argument("snapshot", type=Path)
   parser.add_argument("--check-candidate")
@@ -95,6 +127,4 @@ if __name__ == "__main__":
   if args.check_candidate:
     check_workflows(snapshot, args.check_candidate)
   else:
-    with tempfile.TemporaryDirectory() as tmp:
-      os.environ["GIT_INDEX_FILE"] = str(Path(tmp)/"index")
-      prepare(snapshot)
+    prepare(snapshot)

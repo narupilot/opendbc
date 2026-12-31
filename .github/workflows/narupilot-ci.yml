@@ -20,6 +20,30 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Compare changed pin with the accepted parent
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ github.base_ref || github.ref_name }}
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          file=narupilot/patches/baselines.json
+          if git diff --quiet "$PREVIOUS" HEAD -- "$file"; then exit 0; fi
+          # Extract the trusted reader only. It neither imports nor executes candidate code.
+          trusted=$(mktemp -d)
+          git archive origin/main-source scripts/narupilot/verify_parent.sh scripts/narupilot/intake.py | tar -x -C "$trusted"
+          if [[ "$TARGET" == dev-source ]]; then
+            bash "$trusted/scripts/narupilot/verify_parent.sh" > "$RUNNER_TEMP/live.json"
+            git show HEAD:"$file" | jq -e --slurpfile live "$RUNNER_TEMP/live.json" '
+              .dev.parent_source == $live[0].source_sha and .dev.base == $live[0].opendbc_sha'
+          else
+            parent=$(gh api 'repos/narupilot/narupilot/contents/narupilot-release.json?ref=main' \
+              -H 'Accept: application/vnd.github.raw+json' | jq -er 'select(.channel=="stable").source_sha')
+            pin=$(gh api "repos/sunnypilot/sunnypilot/git/trees/$parent" |
+              jq -er 'select(.truncated == false).tree[] | select(.path=="opendbc_repo" and .mode=="160000" and .type=="commit").sha')
+            git show HEAD:"$file" | jq -e --arg p "$parent" --arg b "$pin" '.stable.parent_source==$p and .stable.base==$b'
+          fi
       - name: Check patch integrity, dependency order and product tree
         id: replay
         env:
@@ -37,9 +61,11 @@ jobs:
             args+=(--previous "$PREVIOUS")
           fi
           python3 scripts/narupilot/patch_stack.py verify --channel "$channel" "${args[@]}"
-          python3 -m unittest discover -s tests/narupilot -p test_stack.py
-          python3 -m unittest discover -s tests/narupilot -p test_publish.py
-          python3 -m unittest discover -s tests/narupilot -p test_intake.py
+          unset GITHUB_OUTPUT GITHUB_STEP_SUMMARY
+          for suite in stack publish intake ci_recovery pipeline automation; do
+            test -s "tests/narupilot/test_$suite.py"
+            python3 -m unittest discover -s tests/narupilot -p "test_$suite.py"
+          done
   suite:
     needs: verify
     strategy:
