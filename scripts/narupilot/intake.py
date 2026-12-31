@@ -123,22 +123,59 @@ def pin_at(source_sha):
   return sha(entries[0].get("sha"))
 
 
+def category(path):
+  if not isinstance(path, str) or not path or path.startswith("/") or any(p in ("", ".", "..") for p in path.split("/")):
+    raise IntakeError("invalid changed file record")
+  # Only ordinary documentation is eligible for unattended upstream adoption.
+  # In particular, never treat a test or a new file type as harmless.
+  p = path.lower()
+  if p in ("readme.md", "contributing.md") or (p.startswith("docs/") and p.endswith(".md")):
+    return "documentation"
+  if "safety" in p or "panda" in p:
+    return "safety"
+  if p.startswith((".github/", "scripts/", "tools/")) or p in ("uv.lock", "setup.sh", "test.sh", "pyproject.toml"):
+    return "operations"
+  if "firmware" in p or "fingerprint" in p or "fw_" in p or p.endswith("/values.py"):
+    return "identity"
+  if p.endswith(".dbc") or "/dbc/" in p or "/can/" in p:
+    return "protocol"
+  if "controller" in p or "control" in p:
+    return "control"
+  if "/car/" in p:
+    return "vehicle"
+  return "unknown"
+
+
 def classify(files):
-  # Unknown files are treated conservatively. All changes still require review.
   groups = {"safety": [], "other": []}
-  for file in files:
-    path = file.get("filename")
-    if not isinstance(path, str) or not path:
-      raise IntakeError("invalid changed file record")
-    paths = [path, file.get("previous_filename", "")]
-    sensitive = any(any(term in p.lower() for term in
-                        ("safety", "panda", "control", "firmware", "can/", "dbc/"))
-                    for p in paths)
-    groups["safety" if sensitive else "other"].append(path)
+  for item in files:
+    paths = [item["filename"]]
+    if "previous_filename" in item:
+      paths.append(item["previous_filename"])
+    sensitive = any(category(path) != "documentation" for path in paths)
+    groups["safety" if sensitive else "other"].append(paths[0])
   return groups
 
 
-def discover(parent, mirror_ref="HEAD", opendbc_repo=None):
+def scope(previous, pin, repo=None):
+  """Diff the whole source ancestry, never the already-advanced mirror or API's first 300 files."""
+  sha(previous)
+  sha(pin)
+  run("git", "merge-base", "--is-ancestor", previous, pin, cwd=repo)
+  raw = subprocess.check_output(["git", "diff", "--raw", "--no-renames", "-z", previous, pin, "--"], cwd=repo)
+  parts = raw.decode().split("\0")
+  groups = {}
+  if parts.pop() or len(parts) % 2:
+    raise IntakeError("incomplete diff")
+  for meta, path in zip(parts[::2], parts[1::2]):
+    kind = category(path)
+    if kind == "documentation" and not set(meta[1:].split()[:2]) <= {"100644", "000000"}:
+      kind = "unknown"
+    groups.setdefault(kind, []).append(path)
+  return groups
+
+
+def discover(parent, mirror_ref="HEAD", opendbc_repo=None, dev_ref=None):
   source = accepted_parent(parent)
   master = remote_tip(SOURCE, "master")
   if not ancestor(SOURCE, source, master):
@@ -150,6 +187,18 @@ def discover(parent, mirror_ref="HEAD", opendbc_repo=None):
   baseline = sha(run("git", "rev-parse", "--verify", f"{mirror_ref}^{{commit}}", cwd=opendbc_repo))
   if not ancestor(DBC, baseline, pin):
     raise IntakeError("opendbc pin would rewind or diverge from the mirror")
+  # The source may lag behind the mirror after a PR/runner/review failure.
+  if dev_ref:
+    head = sha(run("git", "rev-parse", "--verify", f"{dev_ref}^{{commit}}", cwd=opendbc_repo))
+    dev = json.loads(run("git", "show", head+":narupilot/patches/baselines.json", cwd=opendbc_repo))["dev"]
+    if not ancestor(SOURCE, sha(dev["parent_source"]), source):
+      raise IntakeError("parent source rollback or divergence")
+    changes = scope(dev["base"], pin, opendbc_repo)
+    return {"source_sha": source, "opendbc_sha": pin, "changed": baseline != pin,
+            "mirror_sha": baseline, "source_master_sha": master, "opendbc_master_sha": dbc_master,
+            "dev_sha": head, "previous": dev, "changes": changes,
+            "pending": dev != {"base": pin, "parent_source": source},
+            "safety_review_required": bool(set(changes) - {"documentation"})}
   files = []
   if baseline != pin:
     comparison = api(f"repos/{DBC}/compare/{baseline}...{pin}")
@@ -165,11 +214,12 @@ def main():
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--parent-repo", type=Path, required=True)
   parser.add_argument("--opendbc-repo", type=Path, default=Path.cwd())
-  parser.add_argument("--mirror-ref", default="HEAD")
+  parser.add_argument("--mirror-ref", default="origin/upstream")
+  parser.add_argument("--dev-ref", default="origin/dev-source")
   args = parser.parse_args()
   try:
-    print(json.dumps(discover(args.parent_repo, args.mirror_ref, args.opendbc_repo), sort_keys=True))
-  except (IntakeError, OSError, ValueError, KeyError, RuntimeError) as exc:
+    print(json.dumps(discover(args.parent_repo, args.mirror_ref, args.opendbc_repo, args.dev_ref), sort_keys=True))
+  except (IntakeError, OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
     print(f"opendbc intake blocked: {exc}", file=sys.stderr)
     return 1
   return 0

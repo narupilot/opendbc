@@ -3,6 +3,7 @@
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 from collections import Counter
 
@@ -65,6 +66,11 @@ def main():
   digest = hashlib.sha256(json.dumps(issues, separators=(",", ":")).encode()).hexdigest()
   print(f"DBC count={len(ALL_DBCS)} generated={len(generated)} issues={dict(Counter(i[0] for i in issues))} sha256={digest}")
   if digest != BASELINE:
+    print(f"Expected anomaly signature {BASELINE}. Missing and new entries both require independent review.")
+    if "GITHUB_STEP_SUMMARY" in os.environ:
+      with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as report:
+        print("### DBC layout verification failed", file=report)
+        print(f"Expected {BASELINE}  \nObserved {digest}  \nCounts {dict(Counter(i[0] for i in issues))}", file=report)
     raise SystemExit("DBC layout differs from pinned upstream anomalies; inspect audit() before changing baseline")
 
 

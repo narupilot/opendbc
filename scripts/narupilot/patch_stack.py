@@ -33,6 +33,16 @@ def read(ref, path):
   return git("show", f"{ref}:{path}")
 
 
+def load_json(ref, path):
+  def unique(pairs):
+    result = {}
+    for key, value in pairs:
+      require(key not in result, "duplicate JSON key: "+key)
+      result[key] = value
+    return result
+  return json.loads(read(ref, path), object_pairs_hook=unique)
+
+
 def files(ref):
   out = {}
   for line in git("ls-tree", "-rz", ref).split(b"\0"):
@@ -57,44 +67,102 @@ def selected(rows, series, channel):
 
 
 def catalog(ref):
-  data = json.loads(read(ref, ROOT+"catalog.json"))
-  require(data["schema_version"] == 1, "schema")
+  data = load_json(ref, ROOT+"catalog.json")
+  require(set(data) == {"schema_version", "patches"} and data["schema_version"] == 1, "schema")
+  entries = {p: meta for p, meta in files(ref).items() if p.startswith(ROOT)}
+  require(all(meta.startswith(b"100644 blob ") for meta in entries.values()), "invalid catalog file mode")
   rows = {}
   ids = set()
   for item in data["patches"]:
+    require(set(item) == {"id", "versions"}, "invalid patch entry")
     name = item["id"]
     require(re.fullmatch("[a-z0-9][a-z0-9._-]*", name) and name not in ids and item["versions"], name)
     ids.add(name)
     for row in item["versions"]:
+      require(set(row) == {"version", "file", "source_commit", "sha256", "depends_on", "approval"} and
+              set(row["approval"]) == {"status"}, "invalid version entry")
       v = row["version"]
       key = name+"@"+v
       path = f"versions/{name}/{v}.patch"
       require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", v) and row["file"] == path and key not in rows, key)
       b = read(ref, ROOT+path)
       require(hashlib.sha256(b).hexdigest() == row["sha256"], "digest: "+key)
-      require(re.fullmatch("[0-9a-f]{40}", row["source_commit"]) and b.startswith(b"From "+row["source_commit"].encode()+b" "), key)
+      require(re.fullmatch("[0-9a-f]{40}", row["source_commit"]) and b.split(b"\n", 1)[0] ==
+              b"From "+row["source_commit"].encode()+b" Mon Sep 17 00:00:00 2001", key)
       require(row["approval"]["status"] in ("approved","experimental","pending"), key)
       rows[key] = row
-  require({p for p in files(ref) if p.startswith(ROOT+"versions/")} == {ROOT+r["file"] for r in rows.values()}, "orphan patch")
+  require(set(entries) == {ROOT+p for p in ("catalog.json", "baselines.json", "dev.series", "stable.series")} |
+          {ROOT+r["file"] for r in rows.values()}, "unexpected or missing catalog file")
+  for key, row in rows.items():
+    deps = row["depends_on"]
+    require(isinstance(deps, list) and all(isinstance(d, str) and d in rows and d != key for d in deps)
+            and len(deps) == len(set(deps)), "invalid dependencies: "+key)
   return rows
+
+
+def baselines(ref):
+  data = load_json(ref, ROOT+"baselines.json")
+  require(set(data) == set(CHANNELS), "invalid baseline channels")
+  for channel, info in data.items():
+    require(isinstance(info, dict) and set(info) == {"base", "parent_source"} and
+            all(isinstance(v, str) and re.fullmatch("[0-9a-f]{40}", v) for v in info.values()),
+            "invalid baseline: "+channel)
+  return data
+
+
+def ancestor(older, newer):
+  return subprocess.run(["git", "merge-base", "--is-ancestor", older, newer], capture_output=True).returncode == 0
 
 
 def validate_changes(old, new, channel, dev):
   before, after = catalog(old), catalog(new)
+  require([key for key in after if key in before] == list(before), "catalog order changed")
   other = "stable" if channel == "dev" else "dev"
   require(read(old, ROOT+other+".series") == read(new, ROOT+other+".series"), "other channel series")
-  a, b = [json.loads(read(r, ROOT+"baselines.json")) for r in (old, new)]
+  a, b = [baselines(r) for r in (old, new)]
   require(a[other] == b[other], "other channel baseline")
+  require(oid(b[channel]["base"]) == b[channel]["base"] and ancestor(a[channel]["base"], b[channel]["base"]),
+          "baseline must advance from previous base")
   for key, row in before.items():
     require(key in after and (after[key] == row or (channel == "stable" and row["approval"]["status"] != "approved"
             and after[key] == dict(row, approval={"status":"approved"}))), "immutable "+key)
   if channel == "dev":
     require(all(row["approval"]["status"] != "approved" for key,row in after.items() if key not in before), "dev cannot approve")
   else:
-    dev_rows = catalog(dev)
-    for key, row in after.items():
-      if before.get(key) != row:
-        require(key in dev_rows and row == dict(dev_rows[key], approval={"status":"approved"}), "different from Dev "+key)
+    old_order = selected(before, read(old, ROOT+"stable.series").decode(), "stable")
+    new_order = selected(after, read(new, ROOT+"stable.series").decode(), "stable")
+    changed = {key for key,row in after.items() if before.get(key) != row}
+    require(changed <= set(new_order), "unselected approval or catalog import")
+    added = changed | (set(new_order) - set(old_order))
+    if ([k for k in old_order if k in new_order] != [k for k in new_order if k in old_order]):
+      added |= set(new_order)
+    if added or old_order != new_order or a[channel] != b[channel]:
+      old_files, new_files = files(old), files(new)
+      for path in set(old_files) | set(new_files):
+        if path in OPS or path.startswith(PREFIXES):
+          if (path.startswith(ROOT) or path == "docs/patches/README.md" or
+              (a[channel] != b[channel] and
+               (path == "docs/README.upstream.md" or path.startswith(".github/inherited-disabled/")))):
+            continue
+          require(old_files.get(path) == new_files.get(path), "mixed Stable and operations: "+path)
+    if added:
+      dev_rows = catalog(dev)
+      verified = selected(dev_rows, read(dev, ROOT+"dev.series").decode(), "dev")
+      pending = list(added)
+      seen = set()
+      while pending:
+        key = pending.pop()
+        if key in seen:
+          continue
+        seen.add(key)
+        require(key in verified, "not selected by verified Dev: "+key)
+        require(after[key] == dict(dev_rows[key], approval={"status":"approved"}), "different from Dev "+key)
+        pending.extend(after[key]["depends_on"])
+      shared = set(verified) & set(new_order)
+      require([k for k in verified if k in shared] == [k for k in new_order if k in shared],
+              "Stable patch order differs from verified Dev")
+      return sorted(added)
+  return []
 
 
 def index(rows, orders):
@@ -110,7 +178,7 @@ def replay(source, channel, *, verify=True):
   rows = catalog(source)
   orders = {c:selected(rows,read(source, ROOT+c+".series").decode(),c) for c in CHANNELS}
   require(index(rows,orders).encode() == read(source, "docs/patches/README.md"), "catalog docs drift")
-  base_info = json.loads(read(source, ROOT+"baselines.json"))[channel]
+  base_info = baselines(source)[channel]
   base = base_info["base"]
   require(oid(base) == base and re.fullmatch("[0-9a-f]{40}",base_info["parent_source"]), "invalid baseline")
   if verify:
@@ -125,13 +193,17 @@ def replay(source, channel, *, verify=True):
     for key in orders[channel]:
       row = rows[key]
       patch = read(source, ROOT+row["file"])
+      previous = git("rev-parse", "HEAD", cwd=root).decode().strip()
       try:
         git("-c","user.name=Patch verifier","-c","user.email=verifier@localhost","am","--no-gpg-sign",cwd=root,data=patch)
       except subprocess.CalledProcessError as err:
         duplicate = subprocess.run(["git","apply","--reverse","--check"],cwd=root,input=patch,capture_output=True).returncode == 0
         raise ValueError(key+(": already present" if duplicate else ": conflict")) from err
-      paths = git("diff","--name-only","-z","HEAD^","HEAD",cwd=root).decode().strip("\0").split("\0")
-      require(all(p.startswith(("opendbc/","examples/")) for p in paths), "invalid product paths: "+str(paths))
+      require(git("rev-list", "--count", previous+"..HEAD", cwd=root).strip() == b"1", "patch must contain one commit: "+key)
+      paths = git("diff", "--no-renames", "--name-only", "-z", previous, "HEAD", cwd=root).decode().rstrip("\0").split("\0")
+      require(all(p.startswith(("opendbc/", "examples/")) and
+                  all(part not in ("", ".", "..", ".git") for part in p.split("/")) for p in paths),
+              "invalid product paths: "+str(paths))
       stack.append([key,row["sha256"],row["depends_on"]])
     git("rm","-qr","--ignore-unmatch",".github/workflows",cwd=root)
     tree = git("write-tree",cwd=root).decode().strip()
