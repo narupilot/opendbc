@@ -38,6 +38,18 @@ def parents(commit):
   return git("show", "-s", "--format=%P", commit).decode().strip().split()
 
 
+def managed_base(pr, base, head):
+  # GitHub can retain the old base SHA on a conflicting PR even after the
+  # protected ref advances. Only reconciliation may use such an observation.
+  reported = pr["base"]["sha"]
+  if not same_pr(pr, reported, head):
+    return False
+  if reported == base:
+    return True
+  lineage = git("rev-list", "--first-parent", base).decode().splitlines()
+  return reported in lineage and parents(head)[0] in lineage
+
+
 def generated(kind, ref, head, base):
   """Attest every FF link back to the original bot commit. A hand-edited head must never be replaced."""
   anchor = ref.removeprefix(PREFIX[kind])
@@ -75,7 +87,7 @@ def managed(api, kind, base):
     proposals.append(row)
     if row["state"] == "open":
       head = row["head"]["sha"]
-      require(same_pr(row, base, head) and oid("origin/"+ref) == head, "stale PR checkout")
+      require(managed_base(row, base, head) and oid("origin/"+ref) == head, "stale PR checkout")
       generated(kind, ref, head, base)
   opened = sorted((r for r in proposals if r["state"] == "open"), key=lambda r:r["number"], reverse=True)
   return proposals, opened
@@ -129,7 +141,10 @@ def current_plan(api, kind, snapshot):
     return None
   state, run = "awaiting CI", None
   if prior == target:
-    state, run = api.ci(target, pr=pr)
+    if same_pr(pr, base, target):
+      state, run = api.ci(target, pr=pr)
+    else:
+      state = "stale CI base/head"
   elif prior:
     require(ancestor(prior, target), "non-fast-forward proposal")
   note(f"{kind} {target} · CI {state} · independent review {review}")
@@ -202,7 +217,7 @@ def retire(api, plan, pr, owner):
     old = api.api(f"pulls/{number}")
     ref, rev = old["head"]["ref"], old["head"]["sha"]
     if not (plan["kind"] == "intake" and old["user"]["login"] == owner and old["draft"] and
-            ref == PREFIX["intake"]+rev and same_pr(old, plan["base"], rev) and LEGACY.fullmatch(old["body"] or "")
+            ref == PREFIX["intake"]+rev and managed_base(old, plan["base"], rev) and LEGACY.fullmatch(old["body"] or "")
             and old["comments"] == old["review_comments"] == 0 and not api.all(f"pulls/{number}/reviews")):
       note(f"PR #{number} preserved for manual review")
       continue
@@ -241,7 +256,7 @@ def apply(api, plan):
     text = prev.get("body") or ""
     require(LEGACY.fullmatch(text) or (text.startswith(MANAGED) and "<!-- /managed -->" in text),
             "manual proposal header change; not updating branch")
-    require(prev["user"]["login"] == owner and same_pr(prev, plan["base"], plan["prior"]) and
+    require(prev["user"]["login"] == owner and managed_base(prev, plan["base"], plan["prior"]) and
             prev["head"]["ref"] == plan["ref"] and api.tip(plan["ref"]) == plan["prior"],
             "not a current automation PR")
   if plan["prior"] != plan["head"]:

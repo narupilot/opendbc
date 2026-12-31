@@ -166,13 +166,35 @@ class PipelineTest(unittest.TestCase):
       pipeline.current_plan(self.api, "intake", parent_change)
     moved = prep.commit(git("rev-parse", self.base+"^{tree}"), [self.base], "dev advanced")
     self.ref("dev-source", moved)
-    for row in self.api.rows.values():
-      row["base"]["sha"] = moved
+    # A conflicting PR can still report its original base after dev-source moves.
     moved_snapshot = self.snapshot(self.newer, self.newer, base=moved, mirror=self.newer)
     third = pipeline.current_plan(self.api, "intake", moved_snapshot)
     self.assertTrue(stack.ancestor(second["head"], third["head"]))
     self.assertEqual(third["ref"], first["ref"])
     pipeline.generated("intake", third["ref"], third["head"], moved)
+
+  def test_stale_base_never_authorizes_ci_or_an_unrelated_parent(self):
+    first = pipeline.current_plan(self.api, "intake", self.snapshot())
+    self.register(first)
+    row = self.api.rows[1]
+    row["base"]["sha"] = self.new  # a different line of history, not a protected Dev base
+    with self.assertRaisesRegex(ValueError, "stale PR checkout"):
+      pipeline.current_plan(self.api, "intake", self.snapshot(mirror=self.new))
+    row["base"]["sha"] = self.base
+    moved = prep.commit(git("rev-parse", self.base+"^{tree}"), [self.base, self.new], "normal protected merge")
+    self.ref("dev-source", moved)
+    row["base"]["sha"] = self.new  # even a merged side parent cannot substitute for dev-source
+    self.assertFalse(pipeline.managed_base(row, moved, first["head"]))
+    row["base"]["sha"] = self.base
+    updated = pipeline.current_plan(self.api, "intake", self.snapshot(base=moved, mirror=self.new))
+    self.assertEqual(updated["pr"], 1)
+    self.assertEqual(pipeline.parents(updated["head"])[0], moved)
+    self.register(updated)
+    self.api.rows[1]["base"]["sha"] = self.base
+    with patch.object(self.api, "ci", side_effect=AssertionError("stale CI consumed")):
+      blocked = pipeline.current_plan(self.api, "intake", self.snapshot(base=moved, mirror=self.new))
+    self.assertEqual(blocked["state"], "stale CI base/head")
+    self.assertFalse(pipeline.same_pr(self.api.rows[1], moved, updated["head"]))
 
   def test_user_commit_on_managed_branch_is_rejected(self):
     plan = pipeline.current_plan(self.api, "intake", self.snapshot())
@@ -259,11 +281,13 @@ class PipelineTest(unittest.TestCase):
     self.register(first, body=f"Parent {self.new}. Review vehicle, firmware, safety and control changes before merge. "
                               "Evidence https://github.com/narupilot/opendbc/actions/runs/123", draft=True)
     info = dict(base=self.newer, parent_source=self.newer)
-    head = prep.candidate(self.base, info)
-    second = dict(kind="intake", ref=pipeline.PREFIX["intake"]+head, head=head, base=self.base,
+    moved = prep.commit(git("rev-parse", self.base+"^{tree}"), [self.base], "protected source advanced")
+    self.ref("dev-source", moved)
+    head = prep.candidate(moved, info)
+    second = dict(kind="intake", ref=pipeline.PREFIX["intake"]+head, head=head, base=moved,
                   snapshot=self.snapshot(self.newer, self.newer, mirror=self.new))
     self.register(second, number=2, draft=True, body=pipeline.MANAGED+"intake -->\n<!-- /managed -->")
-    plan = pipeline.current_plan(self.api, "intake", self.snapshot(self.newer, self.newer, mirror=self.newer))
+    plan = pipeline.current_plan(self.api, "intake", self.snapshot(self.newer, self.newer, base=moved, mirror=self.newer))
     self.assertEqual(plan["superseded"], [1])
     self.api.rows[1]["comments"] = 1
     pipeline.retire(self.api, plan, self.api.rows[2], "bot")
