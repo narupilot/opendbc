@@ -190,7 +190,12 @@ class PipelineTest(unittest.TestCase):
     self.assertEqual(updated["pr"], 1)
     self.assertEqual(pipeline.parents(updated["head"])[0], moved)
     self.register(updated)
+    self.api.rows[1].update(body=pipeline.body(first), title="old")
     self.api.rows[1]["base"]["sha"] = self.base
+    # The API still records the old base after Git accepts the new head.
+    pipeline.open_or_update(self.api, updated, "bot")
+    self.assertIn(updated["head"], self.api.rows[1]["body"])
+    self.assertEqual(self.api.rows[1]["base"]["sha"], self.base)
     with patch.object(self.api, "ci", side_effect=AssertionError("stale CI consumed")):
       blocked = pipeline.current_plan(self.api, "intake", self.snapshot(base=moved, mirror=self.new))
     self.assertEqual(blocked["state"], "stale CI base/head")
@@ -289,6 +294,7 @@ class PipelineTest(unittest.TestCase):
     self.register(second, number=2, draft=True, body=pipeline.MANAGED+"intake -->\n<!-- /managed -->")
     plan = pipeline.current_plan(self.api, "intake", self.snapshot(self.newer, self.newer, base=moved, mirror=self.newer))
     self.assertEqual(plan["superseded"], [1])
+    self.api.rows[2]["base"]["sha"] = self.base  # Opening snapshot retained by GitHub.
     self.api.rows[1]["comments"] = 1
     pipeline.retire(self.api, plan, self.api.rows[2], "bot")
     self.assertEqual(self.api.rows[1]["state"], "open")
