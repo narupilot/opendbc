@@ -257,6 +257,47 @@ class PipelineTest(unittest.TestCase):
     with self.assertRaisesRegex(ValueError, "manual edit"):
       pipeline.open_or_update(self.api, dict(plan, pr=1), "bot")
 
+  def test_after_push_waits_for_both_pr_and_ref_without_repeating_writes(self):
+    first = pipeline.current_plan(self.api, "intake", self.snapshot())
+    self.register(first, body=pipeline.body(first), title="old")
+    updated = pipeline.current_plan(self.api, "intake", self.snapshot(self.newer, self.newer, mirror=self.new))
+    self.ref(updated["ref"], updated["head"])
+    # One response still reports the old PR head; another has not yet advanced the Git ref.
+    with patch("time.sleep") as pause, patch.object(self.api, "tip", wraps=self.api.tip) as tip:
+      def advance(delay):
+        if pause.call_count == 1:
+          self.api.rows[1]["head"]["sha"] = updated["head"]
+          tip.side_effect = lambda ref: first["head"] if ref == first["ref"] else self.base
+        else:
+          tip.side_effect = None
+      pause.side_effect = advance
+      pr = pipeline.open_or_update(self.api, updated, "bot")
+      self.assertEqual(pause.call_count, 2)
+      self.assertEqual(pr["head"]["sha"], updated["head"])
+    self.assertEqual(self.api.writes, [("PATCH", "pulls/1")])
+    self.assertIn(updated["head"], self.api.rows[1]["body"])
+
+  def test_after_push_rejects_divergence_and_bounds_stale_reads(self):
+    first = pipeline.current_plan(self.api, "intake", self.snapshot())
+    self.register(first, body=pipeline.body(first), title="old")
+    updated = pipeline.current_plan(self.api, "intake", self.snapshot(self.newer, self.newer, mirror=self.new))
+    with patch("time.sleep") as pause, self.assertRaisesRegex(ValueError, "not visible"):
+      pipeline.open_or_update(self.api, updated, "bot")
+    self.assertEqual(pause.call_count, 3)
+    for branch, wrong in ((first["ref"], self.newer), ("dev-source", self.new)):
+      with self.subTest(branch=branch), patch("time.sleep") as pause:
+        previous = self.api.tip(branch)
+        self.ref(branch, wrong)
+        with self.assertRaisesRegex(ValueError, "unrelated"):
+          pipeline.open_or_update(self.api, updated, "bot")
+        pause.assert_not_called()
+        self.ref(branch, previous)
+    self.api.rows[1]["head"]["sha"] = self.newer
+    with patch("time.sleep") as pause, self.assertRaisesRegex(ValueError, "unrelated"):
+      pipeline.open_or_update(self.api, updated, "bot")
+    pause.assert_not_called()
+    self.assertEqual(self.api.writes, [])
+
   def test_ambiguous_create_and_retirement_preserve_human_work(self):
     plan = pipeline.current_plan(self.api, "intake", self.snapshot())
     self.register(plan, draft=True, body="human notes")
@@ -276,8 +317,10 @@ class PipelineTest(unittest.TestCase):
         raise pipeline.APIError(0, path)
       return result
 
-    with patch.object(self.api, "api", side_effect=timeout_after_create):
+    with patch.object(self.api, "api", side_effect=timeout_after_create), patch("time.sleep") as pause, \
+         patch.object(self.api, "tip", side_effect=[self.base, pipeline.APIError(404, "ref"), self.base, plan["head"]]):
       pr = pipeline.open_or_update(self.api, plan, "bot")
+    pause.assert_called_once_with(2)
     self.assertEqual(pr["number"], 1)
     self.assertEqual(self.api.writes, [("POST", "pulls")])
 

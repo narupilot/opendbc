@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 
 import channel_index
 from github_ops import APIError, GitHub, REPO, checked_merge, current_pr, same_pr, trusted
@@ -182,11 +183,23 @@ def body(plan):
   return "\n\n".join(lines)
 
 
-def current_proposal(api, pr, plan):
-  # Updating a managed header or retiring an older draft does not authorize a merge.
+def current_proposal(api, pr, plan, owner):
+  # After an atomic push the PR and ref APIs may still report the verified
+  # predecessor. Only the exact new head on both surfaces permits a write.
   base, head, ref = plan["base"], plan["head"], plan["ref"]
-  return (pr["head"]["ref"] == ref and managed_base(pr, base, head) and
-          parents(head)[0] == base and api.tip("dev-source") == base and api.tip(ref) == head)
+  reported = pr["head"]["sha"]
+  known = {head, plan["prior"] or head}
+  require(pr["user"]["login"] == owner and (not plan["pr"] or pr["number"] == plan["pr"]) and
+          pr["head"]["ref"] == ref and reported in known and managed_base(pr, base, reported) and
+          parents(head)[0] == base and api.tip("dev-source") == base, "unrelated PR or protected base changed")
+  try:
+    remote = api.tip(ref)
+  except APIError as err:
+    if err.status == 404 and not plan["pr"]:
+      return False  # The newly created ref is not visible yet. Never repeat POST here.
+    raise
+  require(remote in known, "unrelated commit on proposed ref")
+  return reported == remote == head
 
 
 def open_or_update(api, plan, owner):
@@ -204,8 +217,17 @@ def open_or_update(api, plan, owner):
       pr = matches[0]
   else:
     pr = api.api("pulls/"+str(plan["pr"]))
-  require(pr["user"]["login"] == owner and current_proposal(api, pr, plan),
-          "unrelated PR or refs moved after push")
+  number = pr["number"]
+  for delay in (0, 2, 5, 10):
+    if delay:
+      note(f"PR #{number} and ref not yet synchronized; checking again in {delay}s")
+      time.sleep(delay)
+      pr = api.api("pulls/"+str(number))
+      require(pr["number"] == number, "unrelated PR after retry")
+    if current_proposal(api, pr, plan, owner):
+      break
+  else:
+    raise ValueError("pushed head not visible on both PR and ref; next intake will reconcile")
   old = pr.get("body") or ""
   if old.startswith(MANAGED) and "<!-- /managed -->" in old:
     contents = body(plan)+old.split("<!-- /managed -->", 1)[1]
@@ -236,7 +258,7 @@ def retire(api, plan, pr, owner):
             official_ancestor(SOURCE, info["parent_source"], plan["snapshot"]["source_sha"]),
             "superseded PR is not an ancestor")
     current = api.api(f"pulls/{pr['number']}")
-    require(current_proposal(api, current, plan), "replacement changed")
+    require(current_proposal(api, current, plan, owner), "replacement changed")
     api.api(f"pulls/{number}", "PATCH", dict(state="closed", body=old["body"]+f"\n\n후속 후보 #{pr['number']}"),
             credential=AUTOMATION)
     note(f"Superseded generated draft #{number} → #{pr['number']}")
