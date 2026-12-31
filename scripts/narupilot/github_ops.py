@@ -5,7 +5,7 @@ import re
 import subprocess
 import time
 
-from ci_recovery import GATE, REPO, WORKFLOW, WORKFLOW_PATH
+from ci_recovery import GATE, REPO, WORKFLOW, WORKFLOW_PATH, checkout_proved
 from patch_stack import git, oid, require
 
 PREFIX = f"repos/{REPO}/"
@@ -106,6 +106,11 @@ class GitHub:
       require(len(jobs) == len(CHECKS) and {j["name"] for j in jobs} == CHECKS and
               all(j["run_id"] == run_id and j["head_sha"] == head and j["conclusion"] == "success"
                   and j["steps"] and j["runner_name"] for j in jobs), "missing or failed required CI jobs")
+      if pr and pr.get("tested_merge"):
+        # The PR API may keep its opening base indefinitely. A prior success
+        # must not be interpreted as testing a newer target branch.
+        if any(not checkout_proved(j, pr["tested_merge"]) for j in jobs if j["name"] != GATE):
+          return "stale CI base/head", run_id
       return "success", run_id
     return "awaiting CI", None
 
@@ -121,6 +126,24 @@ def same_pr(pr, base, head, *, ready=False):
           pr["head"]["sha"] == head and pr["base"]["sha"] == base and pr["base"]["ref"] == "dev-source")
 
 
+def current_pr(api, pr, base, head, *, ready=False):
+  """Bind a rolling PR to its real test merge. Never rewrite the REST or Actions snapshot."""
+  if same_pr(pr, base, head, ready=ready):
+    return pr
+  recorded = pr["base"]["sha"]
+  merge = pr.get("merge_commit_sha")
+  if (not same_pr(pr, recorded, head, ready=ready) or not re.fullmatch("[0-9a-f]{40}", merge or "") or
+      recorded not in git("rev-list", "--first-parent", base).decode().splitlines() or api.tip("dev-source") != base):
+    return None
+  # A server-generated test merge must have both exact parents, and its tree
+  # must be the reviewed candidate. All CI checkouts must also attest this SHA.
+  commit = api.api("git/commits/"+merge)
+  if ([p["sha"] for p in commit["parents"]] != [base, head] or
+      commit["tree"]["sha"] != git("rev-parse", head+"^{tree}").decode().strip()):
+    return None
+  return dict(pr, tested_merge=merge, tested_base=base)
+
+
 def checked_merge(api, number, base, head, authorize, *, credential=None):
   """Use normal merge only. Recheck inputs on retries, including an ambiguous API response."""
   path = f"pulls/{number}"
@@ -130,7 +153,8 @@ def checked_merge(api, number, base, head, authorize, *, credential=None):
     pr = api.api(path)
     if pr.get("merged"):
       return verify_merge(api, pr["merge_commit_sha"], base, head)
-    require(same_pr(pr, base, head, ready=True), "PR changed or paused; next intake will reconcile")
+    pr = current_pr(api, pr, base, head, ready=True)
+    require(pr, "PR changed or paused; next intake will reconcile")
     if pr.get("mergeable") is False or pr.get("mergeable_state") in ("dirty", "behind"):
       raise ValueError("PR conflict or stale base; regenerate only the managed candidate on next intake")
     trusted(api)
