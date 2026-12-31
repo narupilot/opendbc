@@ -13,6 +13,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       tree: ${{ steps.replay.outputs.tree }}
     steps:
@@ -44,6 +47,18 @@ jobs:
               jq -er 'select(.truncated == false).tree[] | select(.path=="opendbc_repo" and .mode=="160000" and .type=="commit").sha')
             git show HEAD:"$file" | jq -e --arg p "$parent" --arg b "$pin" '.stable.parent_source==$p and .stable.base==$b'
           fi
+      - name: Recheck Stable membership and exact verified Dev using trusted tools
+        if: (github.base_ref || github.ref_name) == 'main-source' && github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet "$PREVIOUS" HEAD -- narupilot/patches; then exit 0; fi
+          git diff --exit-code "$PREVIOUS" HEAD -- .github/workflows scripts/narupilot tests/narupilot
+          trusted=$(mktemp -d)
+          git archive "$PREVIOUS" scripts/narupilot | tar -x -C "$trusted"
+          python3 "$trusted/scripts/narupilot/release_controller.py" stable --verify-promotion "$PREVIOUS"
       - name: Check patch integrity, dependency order and product tree
         id: replay
         env:

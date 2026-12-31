@@ -129,15 +129,40 @@ def validate_changes(old, new, channel, dev):
   if channel == "dev":
     require(all(row["approval"]["status"] != "approved" for key,row in after.items() if key not in before), "dev cannot approve")
   else:
-    dev_rows = catalog(dev)
-    for key, row in after.items():
-      if before.get(key) != row:
-        require(key in dev_rows and row == dict(dev_rows[key], approval={"status":"approved"}), "different from Dev "+key)
     old_order = selected(before, read(old, ROOT+"stable.series").decode(), "stable")
     new_order = selected(after, read(new, ROOT+"stable.series").decode(), "stable")
-    for key in set(new_order) - set(old_order):
-      require(key in dev_rows and after[key] == dict(dev_rows[key], approval={"status":"approved"}),
-              "selected Stable differs from Dev "+key)
+    changed = {key for key,row in after.items() if before.get(key) != row}
+    require(changed <= set(new_order), "unselected approval or catalog import")
+    added = changed | (set(new_order) - set(old_order))
+    if ([k for k in old_order if k in new_order] != [k for k in new_order if k in old_order]):
+      added |= set(new_order)
+    if added or old_order != new_order or a[channel] != b[channel]:
+      old_files, new_files = files(old), files(new)
+      for path in set(old_files) | set(new_files):
+        if path in OPS or path.startswith(PREFIXES):
+          if (path.startswith(ROOT) or path == "docs/patches/README.md" or
+              (a[channel] != b[channel] and
+               (path == "docs/README.upstream.md" or path.startswith(".github/inherited-disabled/")))):
+            continue
+          require(old_files.get(path) == new_files.get(path), "mixed Stable and operations: "+path)
+    if added:
+      dev_rows = catalog(dev)
+      verified = selected(dev_rows, read(dev, ROOT+"dev.series").decode(), "dev")
+      pending = list(added)
+      seen = set()
+      while pending:
+        key = pending.pop()
+        if key in seen:
+          continue
+        seen.add(key)
+        require(key in verified, "not selected by verified Dev: "+key)
+        require(after[key] == dict(dev_rows[key], approval={"status":"approved"}), "different from Dev "+key)
+        pending.extend(after[key]["depends_on"])
+      shared = set(verified) & set(new_order)
+      require([k for k in verified if k in shared] == [k for k in new_order if k in shared],
+              "Stable patch order differs from verified Dev")
+      return sorted(added)
+  return []
 
 
 def index(rows, orders):
