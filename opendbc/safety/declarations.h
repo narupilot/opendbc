@@ -272,6 +272,16 @@ typedef enum {
 
 typedef enum {HONDA_NIDEC, HONDA_BOSCH} HondaHw;
 
+// Command history is per steering stream. Measured torque and driver input are shared.
+typedef struct {
+  int desired_torque_last;       // last desired steer torque
+  int rt_torque_last;            // last desired torque for real time check
+  int valid_steer_req_count;     // counter for steer request bit matching non-zero torque
+  int invalid_steer_req_count;   // counter to allow multiple frames of mismatching torque request bit
+  uint32_t ts_torque_check_last;
+  uint32_t ts_steer_req_mismatch_last;  // last timestamp steer req was mismatched with torque
+} TorqueSteeringState;
+
 // for safety modes with curvature steering control
 typedef struct {
   int desired_last;
@@ -303,14 +313,10 @@ typedef struct {
   bool safety_rx_checks_invalid;
 
   // for safety modes with torque steering control
-  int desired_torque_last;       // last desired steer torque
-  int rt_torque_last;            // last desired torque for real time check
-  int valid_steer_req_count;     // counter for steer request bit matching non-zero torque
-  int invalid_steer_req_count;   // counter to allow multiple frames of mismatching torque request bit
+  TorqueSteeringState torque_state;
+  TorqueSteeringState hyundai_canfd_lkas;
   struct sample_t torque_meas;       // last 6 motor torques produced by the eps
   struct sample_t torque_driver;     // last 6 driver torques measured
-  uint32_t ts_torque_check_last;
-  uint32_t ts_steer_req_mismatch_last;  // last timestamp steer req was mismatched with torque
 
   // state for controls_allowed timeout logic
   bool heartbeat_engaged;             // openpilot enabled, passed in heartbeat USB command
@@ -425,6 +431,7 @@ typedef struct {
   bool hyundai_has_lda_button;
   bool hyundai_non_scc;
   bool hyundai_ccnc;
+  bool hyundai_canfd_adas_drv_interceptor;
 
   bool subaru_stop_and_go;
 

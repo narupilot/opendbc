@@ -221,11 +221,11 @@ int get_torque_driver_max(void){
 }
 
 void set_rt_torque_last(int t){
-  SAFETY_SET(rt_torque_last, t);
+  SAFETY_SET(torque_state.rt_torque_last, t);
 }
 
 void set_desired_torque_last(int t){
-  SAFETY_SET(desired_torque_last, t);
+  SAFETY_SET(torque_state.desired_torque_last, t);
 }
 
 void set_desired_angle_last(int t){
@@ -412,9 +412,9 @@ void init_tests(void){
   safety_param_sp(0);
   set_timer(0);
   timer_step = 0;
-  SAFETY_SET(ts_steer_req_mismatch_last, 0);
-  SAFETY_SET(valid_steer_req_count, 0);
-  SAFETY_SET(invalid_steer_req_count, 0);
+  SAFETY_SET(torque_state.ts_steer_req_mismatch_last, 0);
+  SAFETY_SET(torque_state.valid_steer_req_count, 0);
+  SAFETY_SET(torque_state.invalid_steer_req_count, 0);
 
   // assumes autopark on safety mode init to avoid a fault. get rid of that for testing
   SAFETY_SET(tesla_autopark, false);
