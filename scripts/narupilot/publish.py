@@ -63,7 +63,7 @@ def artifacts(inputs, commit):
   # Archive the immutable commit, whose timestamp is fixed at creation.
   archive = run("git", "archive", "--format=tar", commit).stdout
   buffer = io.BytesIO()
-  with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as stream:
+  with gzip.GzipFile(filename="", mode="wb", compresslevel=9, fileobj=buffer, mtime=0) as stream:
     stream.write(archive)
   files = {"source.tar.gz": buffer.getvalue(),
            "release.json": canonical(manifest(inputs, commit))}
@@ -125,16 +125,21 @@ def verify_release(gh, inputs, commit, *, published=False):
       break
   else:
     raise RuntimeError("Release missing or publication not visible")
+  verify_assets(gh, release, inputs, commit)
+  return release
+
+
+def verify_assets(gh, release, inputs, commit, *, allow_missing=False):
   if bool(release["prerelease"]) != (inputs["channel"] == "dev"):
     raise RuntimeError("Release prerelease flag mismatch")
   names = [a["name"] for a in release["assets"]]
-  if sorted(names) != sorted(ASSETS):
+  if (len(names) != len(set(names)) or not set(names) <= set(ASSETS)
+      or (not allow_missing and set(names) != set(ASSETS))):
     raise RuntimeError("Release assets mismatch")
   expected = artifacts(inputs, commit)
   for asset in release["assets"]:
     if gh.download_asset(asset) != expected[asset["name"]]:
       raise RuntimeError("Release asset integrity mismatch")
-  return release
 
 
 def complete_draft(gh, inputs, commit):
@@ -181,7 +186,79 @@ def make_commit(inputs, previous):
   return p.stdout.decode().strip()
 
 
-def execute(inputs, gh=None):
+def verify_commit(inputs, commit):
+  parents = git("show", "-s", "--format=%P", commit).split()
+  if len(parents) == 1 and parents[0] == inputs["source"]:
+    previous = None
+  elif len(parents) == 2 and parents[1] == inputs["source"]:
+    previous = parents[0]
+  else:
+    raise RuntimeError("Release commit parents mismatch")
+  parents = list(dict.fromkeys(p for p in (previous, inputs["source"]) if p))
+  stamp = git("show", "-s", "--format=%ct", inputs["source"])
+  identity = f"narupilot publisher <publisher@narupilot.invalid> {stamp} +0000"
+  headers = [f"tree {inputs['tree']}", *[f"parent {p}" for p in parents],
+             f"author {identity}", f"committer {identity}"]
+  expected = ("\n".join(headers) + "\n\n").encode() + canonical(manifest(inputs, ""))
+  if run("git", "cat-file", "commit", commit).stdout != expected:
+    raise RuntimeError("Release commit provenance mismatch")
+
+
+def reusable_release(inputs, gh, old):
+  if not old or git("rev-parse", old + "^{tree}") != inputs["tree"]:
+    return None
+  try:
+    prior = json.loads(git("show", "-s", "--format=%B", old))
+    prior_inputs = {k: prior[k] for k in FIELDS}
+    valid = prior == manifest(prior_inputs, "")
+  except (ValueError, KeyError, TypeError):
+    return None
+  if not valid or any(prior_inputs[k] != inputs[k] for k in FIELDS if k != "source"):
+    return None
+  ancestor = run("git", "merge-base", "--is-ancestor", prior_inputs["source"], inputs["source"], check=False)
+  if ancestor.returncode == 1:
+    return None
+  if ancestor.returncode:
+    raise RuntimeError("Release source ancestry could not be verified")
+  tag = release_tag(prior_inputs)
+  target = remote_ref("refs/tags/" + tag)
+  if target is None:
+    return None
+  if target != old:
+    raise RuntimeError("Release tag target mismatch")
+  verify_commit(prior_inputs, old)
+  release = gh.release(tag)
+  if release is None:
+    return None
+  if release["draft"]:
+    verify_assets(gh, release, prior_inputs, old, allow_missing=True)
+    return None
+  verify_release(gh, prior_inputs, old, published=True)
+  return tag
+
+
+def verify_existing(inputs, gh=None):
+  gh = gh or GitHub()
+  url = git("remote", "get-url", "--push", "origin")
+  if url not in (f"https://github.com/{REPO}.git", f"https://github.com/{REPO}"):
+    raise RuntimeError("Origin must be the narupilot/opendbc repository")
+  branch = "dev" if inputs["channel"] == "dev" else "main"
+  ref = "refs/heads/" + branch
+  old = remote_ref(ref)
+  if old is None:
+    return None
+  # Fetch objects only. Do not update FETCH_HEAD, tracking refs or tags.
+  if run("git", "cat-file", "-e", old + "^{commit}", check=False).returncode:
+    git("fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--refmap=", "origin", ref)
+  if remote_ref(ref) != old:
+    raise RuntimeError("Deployment branch changed during verification")
+  tag = reusable_release(inputs, gh, old)
+  if tag and (remote_ref(ref) != old or remote_ref("refs/tags/" + tag) != old):
+    raise RuntimeError("Remote changed before reuse")
+  return tag
+
+
+def execute(inputs, gh=None, *, authorize=None):
   gh = gh or GitHub()
   branch = "dev" if inputs["channel"] == "dev" else "main"
   source_ref = "refs/heads/" + branch + "-source"
@@ -204,66 +281,79 @@ def execute(inputs, gh=None):
   old = remote_ref(deploy_ref)
   if old and fetch_ref(deploy_ref) != old:
     raise RuntimeError("Deployment branch changed during fetch")
-  if old and git("rev-parse", old + "^{tree}") == inputs["tree"]:
-    try:
-      prior = json.loads(git("show", "-s", "--format=%B", old))
-      prior_inputs = {k: prior[k] for k in FIELDS}
-      valid = prior == manifest(prior_inputs, "")
-    except (ValueError, KeyError, TypeError):
-      valid = False
-    if valid and all(prior_inputs[k] == inputs[k] for k in FIELDS if k != "source"):
-      ancestor = run("git", "merge-base", "--is-ancestor", prior_inputs["source"], inputs["source"], check=False)
-      prior_tag = release_tag(prior_inputs)
-      if ancestor.returncode == 0 and remote_ref("refs/tags/" + prior_tag) == old:
-        release = verify_release(gh, prior_inputs, old)
-        if not release["draft"]:
-          if remote_ref(source_ref) != inputs["source"]:
-            raise RuntimeError("Source branch changed before reuse")
-          return prior_tag
+  prior_tag = reusable_release(inputs, gh, old)
+  if prior_tag:
+    if (remote_ref(source_ref) != inputs["source"] or remote_ref(deploy_ref) != old
+        or remote_ref("refs/tags/" + prior_tag) != old):
+      raise RuntimeError("Remote changed before reuse")
+    return prior_tag
   existing_tag = remote_ref(tag_ref)
   if existing_tag:
     commit = fetch_ref(tag_ref)
+    if commit != existing_tag:
+      raise RuntimeError("Release tag changed during fetch")
     if git("cat-file", "-t", commit) != "commit":
       raise RuntimeError("Release tag must be lightweight")
     if git("rev-parse", commit + "^{tree}") != inputs["tree"]:
       raise RuntimeError("Existing tag tree mismatch")
-    in_history = old and run("git", "merge-base", "--is-ancestor", commit, old, check=False).returncode == 0
-    if not in_history and commit != make_commit(inputs, old):
+    if commit != old and commit != make_commit(inputs, old):
       raise RuntimeError("Release tag is outside deployment history")
+    verify_commit(inputs, commit)
     # Require the tagged commit to carry the exact input provenance.
     if git("show", "-s", "--format=%B", commit) != canonical(manifest(inputs, "")).decode().strip():
       raise RuntimeError("Existing tag provenance mismatch")
   else:
     commit = make_commit(inputs, old)
+    if authorize:
+      authorize()
     if remote_ref(source_ref) != inputs["source"] or remote_ref(deploy_ref) != old:
       raise RuntimeError("Remote changed before publication")
     # The immutable tag makes the commit available to the draft release.
     git("push", "origin", f"{commit}:{tag_ref}")
   release = complete_draft(gh, inputs, commit)
-  if remote_ref(source_ref) != inputs["source"]:
-    raise RuntimeError("Source branch changed before deployment")
+  if (remote_ref(source_ref) != inputs["source"] or remote_ref(deploy_ref) != old
+      or remote_ref(tag_ref) != commit):
+    raise RuntimeError("Remote changed before deployment")
   if release["draft"]:
+    if authorize:
+      authorize()
+    if remote_ref(source_ref) != inputs["source"] or remote_ref(deploy_ref) != old or remote_ref(tag_ref) != commit:
+      raise RuntimeError("Remote changed before publishing assets")
     gh.publish(tag)
     if verify_release(gh, inputs, commit, published=True)["draft"]:
       raise RuntimeError("Release still a draft")
+  if remote_ref(source_ref) != inputs["source"]:
+    raise RuntimeError("Source branch changed before deployment")
   if old != commit and (not old or run("git", "merge-base", "--is-ancestor", commit, old, check=False).returncode):
     if remote_ref(deploy_ref) != old or remote_ref(tag_ref) != commit:
       raise RuntimeError("Remote changed before deployment")
+    if authorize:
+      authorize()
+    if remote_ref(source_ref) != inputs["source"] or remote_ref(deploy_ref) != old or remote_ref(tag_ref) != commit:
+      raise RuntimeError("Remote changed before deployment push")
     git("push", "origin", f"{commit}:{deploy_ref}")
   return tag
 
 
 def main():
   parser = argparse.ArgumentParser()
+  parser.add_argument("--verify-existing", action="store_true")
   parser.add_argument("--channel", required=True, choices=("dev", "stable"))
   for field in FIELDS[1:]:
     parser.add_argument("--" + field.replace("_", "-"), required=True)
   inputs = vars(parser.parse_args())
+  verify_only = inputs.pop("verify_existing")
   for field in FIELDS[1:]:
     size = 64 if field == "patchset" else 40
     if not re.fullmatch(r"[0-9a-f]{" + str(size) + "}", inputs[field]):
       parser.error(f"Invalid {field}")
-  print(execute(inputs))
+  if verify_only:
+    tag = verify_existing(inputs)
+    if tag is None:
+      raise SystemExit(3)
+    print(tag)
+  else:
+    print(execute(inputs))
 
 
 if __name__ == "__main__":
