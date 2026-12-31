@@ -24,6 +24,7 @@ models() {
 
 safety() {
   bash opendbc/safety/tests/test.sh
+  python -m unittest discover -s tests/narupilot -p test_control_guard.py
 }
 
 case "${1:-all}" in
