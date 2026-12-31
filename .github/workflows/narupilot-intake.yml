@@ -3,54 +3,84 @@ on:
   schedule:
     - cron: '17 */3 * * *'
   workflow_dispatch:
+  workflow_run:
+    workflows: [narupilot vehicle CI]
+    types: [completed]
+    branches: ['narupilot-intake-*', 'narupilot-channels-*', dev-source]
 permissions:
   contents: read
-concurrency:
-  group: accepted-parent-intake
-  cancel-in-progress: false
+  actions: read
+  pull-requests: read
 jobs:
   inspect:
-    if: github.ref == 'refs/heads/main-source' && github.repository == 'narupilot/opendbc'
+    if: >-
+      github.ref == 'refs/heads/main-source' && github.repository == 'narupilot/opendbc' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.workflow_id == 460171504 &&
+        github.event.workflow_run.path == '.github/workflows/narupilot-ci.yml' &&
+        (github.event.workflow_run.event == 'pull_request' ||
+         (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'success'))))
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: ${{ fromJSON(github.event_name != 'workflow_run' && '["intake","index"]' || startsWith(github.event.workflow_run.head_branch, 'narupilot-channels-') && '["index"]' || '["intake"]') }}
+    concurrency:
+      group: ${{ matrix.kind == 'intake' && 'opendbc-protected-dev-source' || 'prepare-opendbc-index' }}
+      cancel-in-progress: false
     environment: narupilot-automation
     runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - name: Verify accepted parent, hold and official pin
+        if: matrix.kind == 'intake'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/narupilot/verify_parent.sh > accepted.json
-      - name: Replay and compare accepted pin
-        id: replay
         run: |
           git fetch --no-tags https://github.com/sunnypilot/opendbc.git refs/heads/master
-          git config user.name narupilot
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          python3 scripts/narupilot/prepare_update.py accepted.json
-          if test -s candidate.bundle; then echo "propose=true" >> "$GITHUB_OUTPUT"; fi
+          bash scripts/narupilot/verify_parent.sh > accepted.json
+      - name: Reproduce pending change and inspect CI
+        id: replay
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KIND: ${{ matrix.kind }}
+        run: python3 scripts/narupilot/pipeline.py plan --kind "$KIND"
       - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        if: always()
         with:
-          name: accepted-opendbc
+          name: accepted-opendbc-${{ matrix.kind }}
           path: |
             accepted.json
+            proposal.json
             candidate.bundle
-          if-no-files-found: error
+          if-no-files-found: warn
       - name: Revalidate parent before proposal
-        if: steps.replay.outputs.propose == 'true'
+        if: matrix.kind == 'intake' && steps.replay.outputs.propose == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           bash scripts/narupilot/verify_parent.sh > current.json
           cmp accepted.json current.json
-      - name: Fast-forward mirror and open review
+      - name: Reconcile protected inputs and one fast-forward PR
         if: steps.replay.outputs.propose == 'true'
         env:
-          GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
-        run: bash scripts/narupilot/propose.sh
+          KIND: ${{ matrix.kind }}
+          GH_TOKEN: ${{ github.token }}
+          AUTOMATION_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
+        run: python3 scripts/narupilot/pipeline.py apply --kind "$KIND"
+      - name: Merge verified intake after required reviews
+        if: matrix.kind == 'intake' && steps.replay.outputs.merge == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUTOMATION_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
+        run: python3 scripts/narupilot/pipeline.py merge --kind intake
       - name: Verify scoped credentials without changing refs on an unchanged manual intake
-        if: github.event_name == 'workflow_dispatch' && steps.replay.outputs.propose != 'true'
+        if: matrix.kind == 'intake' && github.event_name == 'workflow_dispatch' && steps.replay.outputs.propose != 'true' && steps.replay.outputs.nochange == 'true'
         env:
           GH_TOKEN: ${{ secrets.NARUPILOT_AUTOMATION_TOKEN }}
         run: |
@@ -88,3 +118,36 @@ jobs:
           else:
             raise SystemExit("Unexpected same-branch PR acceptance")
           PY
+
+  index-merge:
+    if: >-
+      always() && github.ref == 'refs/heads/main-source' && github.repository == 'narupilot/opendbc' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.workflow_id == 460171504 &&
+        startsWith(github.event.workflow_run.head_branch, 'narupilot-channels-') &&
+        github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success'))
+    needs: inspect
+    runs-on: ubuntu-24.04
+    environment: narupilot-automation
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    concurrency:
+      group: opendbc-protected-dev-source
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Independently reproduce the generated index and revalidate exact CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/narupilot/pipeline.py plan --kind index
+          if jq -e '.state == "success"' proposal.json; then
+            python3 scripts/narupilot/pipeline.py merge --kind index
+          fi
