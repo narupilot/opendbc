@@ -218,8 +218,9 @@ BO_ 298 LFA: 16 ADRV
  SG_ FCA_ESA_CtrlSta : 101|1@1+ (1,0) [0|7] "" ADRV
  SG_ NEW_SIGNAL_1 : 69|1@1+ (1,0) [0|1] "" XXX
  SG_ NEW_SIGNAL_2 : 77|2@0+ (1,0) [0|3] "" XXX
- SG_ NEW_SIGNAL_3 : 82|14@1+ (1,0) [0|16383] "" XXX
- SG_ NEW_SIGNAL_4 : 96|8@1+ (1,0) [0|255] "" XXX
+ SG_ LFA_RAW_94_95 : 94|2@1+ (1,0) [0|3] "" XXX
+ SG_ LFA_RAW_96_100 : 96|5@1+ (1,0) [0|31] "" XXX
+ SG_ LFA_RAW_102_103 : 102|2@1+ (1,0) [0|3] "" XXX
  SG_ Damping_Gain : 104|8@1+ (1,0) [0|255] "" CGW
 
 BO_ 304 GEAR_SHIFTER: 16 XXX

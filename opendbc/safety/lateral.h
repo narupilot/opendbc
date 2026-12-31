@@ -71,7 +71,7 @@ static bool rt_torque_rate_limit_check(int val, int val_last, const int MAX_RT_D
 }
 
 // Safety checks for torque-based steering commands
-static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const TorqueSteeringLimits limits) {
+static bool steer_torque_cmd_checks_state(int desired_torque, bool steer_req, const TorqueSteeringLimits limits, TorqueSteeringState *state) {
   bool violation = false;
   uint32_t ts = safety_ts;
 
@@ -90,22 +90,22 @@ static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const To
 
     // *** torque rate limit check ***
     const bool rate_violation = (limits.type == TorqueDriverLimited) ?
-      driver_limit_check(desired_torque, safety.desired_torque_last, &safety.torque_driver,
+      driver_limit_check(desired_torque, state->desired_torque_last, &safety.torque_driver,
                          max_torque, limits.max_rate_up, limits.max_rate_down,
                          limits.driver_torque_allowance, limits.driver_torque_multiplier) :
-      dist_to_meas_check(desired_torque, safety.desired_torque_last, &safety.torque_meas,
+      dist_to_meas_check(desired_torque, state->desired_torque_last, &safety.torque_meas,
                          limits.max_rate_up, limits.max_rate_down, limits.max_torque_error);
-    safety.desired_torque_last = desired_torque;
+    state->desired_torque_last = desired_torque;
 
     // *** torque real time rate limit check ***
-    const bool rt_violation = rt_torque_rate_limit_check(desired_torque, safety.rt_torque_last, limits.max_rt_delta);
+    const bool rt_violation = rt_torque_rate_limit_check(desired_torque, state->rt_torque_last, limits.max_rt_delta);
     violation = torque_limit_violation || rate_violation || rt_violation;
 
     // every RT_INTERVAL set the new limits
-    uint32_t ts_elapsed = safety_get_ts_elapsed(ts, safety.ts_torque_check_last);
+    uint32_t ts_elapsed = safety_get_ts_elapsed(ts, state->ts_torque_check_last);
     if (ts_elapsed > MAX_RT_INTERVAL) {
-      safety.rt_torque_last = desired_torque;
-      safety.ts_torque_check_last = ts;
+      state->rt_torque_last = desired_torque;
+      state->ts_torque_check_last = ts;
     }
   }
 
@@ -124,44 +124,48 @@ static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const To
 
   } else {
     if (steer_req_mismatch) {
-      if (safety.invalid_steer_req_count == 0) {
+      if (state->invalid_steer_req_count == 0) {
         // disallow torque cut if not enough recent matching steer_req messages
-        if (safety.valid_steer_req_count < limits.min_valid_request_frames) {
+        if (state->valid_steer_req_count < limits.min_valid_request_frames) {
           violation = true;
         }
 
         // or we've cut torque too recently in time
-        uint32_t ts_elapsed = safety_get_ts_elapsed(ts, safety.ts_steer_req_mismatch_last);
+        uint32_t ts_elapsed = safety_get_ts_elapsed(ts, state->ts_steer_req_mismatch_last);
         if (ts_elapsed < limits.min_valid_request_rt_interval) {
           violation = true;
         }
       } else {
         // or we're cutting more frames consecutively than allowed
-        if (safety.invalid_steer_req_count >= limits.max_invalid_request_frames) {
+        if (state->invalid_steer_req_count >= limits.max_invalid_request_frames) {
           violation = true;
         }
       }
 
-      safety.valid_steer_req_count = 0;
-      safety.ts_steer_req_mismatch_last = ts;
-      safety.invalid_steer_req_count = safety_min_int(safety.invalid_steer_req_count + 1, limits.max_invalid_request_frames);
+      state->valid_steer_req_count = 0;
+      state->ts_steer_req_mismatch_last = ts;
+      state->invalid_steer_req_count = safety_min_int(state->invalid_steer_req_count + 1, limits.max_invalid_request_frames);
     } else {
-      safety.valid_steer_req_count = safety_min_int(safety.valid_steer_req_count + 1, limits.min_valid_request_frames);
-      safety.invalid_steer_req_count = 0;
+      state->valid_steer_req_count = safety_min_int(state->valid_steer_req_count + 1, limits.min_valid_request_frames);
+      state->invalid_steer_req_count = 0;
     }
   }
 
   // reset to 0 if either controls is not allowed or there's a violation
   if (violation || !(safety.controls_allowed || safety.controls_allowed_lateral)) {
-    safety.valid_steer_req_count = 0;
-    safety.invalid_steer_req_count = 0;
-    safety.desired_torque_last = 0;
-    safety.rt_torque_last = 0;
-    safety.ts_torque_check_last = ts;
-    safety.ts_steer_req_mismatch_last = ts;
+    state->valid_steer_req_count = 0;
+    state->invalid_steer_req_count = 0;
+    state->desired_torque_last = 0;
+    state->rt_torque_last = 0;
+    state->ts_torque_check_last = ts;
+    state->ts_steer_req_mismatch_last = ts;
   }
 
   return violation;
+}
+
+static bool steer_torque_cmd_checks(int desired_torque, bool steer_req, const TorqueSteeringLimits limits) {
+  return steer_torque_cmd_checks_state(desired_torque, steer_req, limits, &safety.torque_state);
 }
 
 static bool rt_angle_rate_limit_check(AngleSteeringLimits limits) {

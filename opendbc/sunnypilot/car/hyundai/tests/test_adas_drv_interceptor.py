@@ -6,7 +6,7 @@ See the LICENSE.md file in the root directory for more details.
 """
 import unittest
 
-from opendbc.can import CANPacker
+from opendbc.can import CANPacker, CANParser
 from opendbc.car import Bus, gen_empty_fingerprint, structs
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
@@ -44,6 +44,35 @@ class TestAdasDrvInterceptor(unittest.TestCase):
           CI.update([])
           sends = CI.apply(structs.CarControl().as_reader(), structs.CarControlSP(), 0)[1]
           self.assertEqual([(bus, 0x4F if long else 0x03)], [(src, dat[7]) for addr, dat, src in sends if addr == 0x1256])
+
+  def test_lfa_round_trip(self):
+    # All 22 bits from the two upstream raw aliases have one owner each.
+    # Exercise real parsing, the intercepted state, actuator output and CRC.
+    for bus, offset in ((ACAN, 0), (ECAN, 0x2000)):
+      ci = self._interface((bus,))
+      dbc = DBC[ci.CP.carFingerprint][Bus.pt]
+      packer = CANPacker(dbc)
+      output = CANParser(dbc, [("LFA", 100)], ECAN)
+      for i, bits in enumerate([0, (1 << 22) - 1, *(1 << k for k in range(22))]):
+        with self.subTest(bus=bus, bits=bits):
+          fields = {
+            "Info_PedtrnDst": bits & 7, "ELK_SysFlrSta": (bits >> 3) & 31, "ELK_SymbDisp": (bits >> 8) & 7,
+            "FCA_ESA_WrnSta": (bits >> 11) & 1, "LFA_RAW_94_95": (bits >> 12) & 3,
+            "LFA_RAW_96_100": (bits >> 14) & 31, "FCA_ESA_CtrlSta": (bits >> 19) & 1, "LFA_RAW_102_103": bits >> 20,
+          }
+          addr, data, _ = packer.make_can_msg("LFA", bus, fields)
+          self.assertEqual(addr, 0x12A)
+          self.assertEqual(int.from_bytes(data, "little") >> 82 & 0x3FFFFF, bits)
+          now = (i + 1) * 10_000_000
+          ci.update([(now, [(addr + offset, data, bus)])])
+          for key, value in fields.items():
+            self.assertEqual(ci.CS.adas_drv_lfa[key], value)
+          sends = ci.apply(structs.CarControl().as_reader(), structs.CarControlSP(), now)[1]
+          lfa, = [m for m in sends if m[0] == addr]
+          self.assertEqual(output.update([(now, [lfa])]), {addr})
+          self.assertEqual(int.from_bytes(lfa[1], "little") >> 82 & 0x3FFFFF, bits)
+          self.assertEqual(output.vl["LFA"]["StrTqReqVal"], 0)
+          self.assertEqual(output.vl["LFA"]["ActToiSta"], 0)
 
   def test_parser(self):
     for ccnc, msg, attr in ((True, "CCNC_0x161", "msg_161"), (False, "LFAHDA_CLUSTER", "msg_1e0")):

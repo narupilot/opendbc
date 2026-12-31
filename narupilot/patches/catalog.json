@@ -75,6 +75,21 @@
           }
         }
       ]
+    },
+    {
+      "id": "hyundai-canfd-interceptor",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "file": "versions/hyundai-canfd-interceptor/1.0.0.patch",
+          "sha256": "5c91999ef000e325da662fb8ccba0a22ffefb8dda02a1cc9ddbbce7d6d19ffe7",
+          "source_commit": "5af43c0960d9fb2337a89e1c0ed543431d83b2c3",
+          "depends_on": [],
+          "approval": {
+            "status": "experimental"
+          }
+        }
+      ]
     }
   ]
 }

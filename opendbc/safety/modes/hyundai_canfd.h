@@ -65,10 +65,6 @@
 #define HYUNDAI_CANFD_SCC_ADDR_CHECK(scc_bus)                                                                            \
   {.msg = {{0x1a0, (scc_bus), 32, 50U, .max_counter = 0xffU, .ignore_quality_flag = true}, { 0 }, { 0 }}},  \
 
-static unsigned int hyundai_canfd_get_lka_addr(void) {
-  return safety_setup.hyundai_canfd_lka_steer_msg_alt ? 0x110U : 0x50U;
-}
-
 static uint8_t hyundai_canfd_get_counter(const CANPacket_t *msg) {
   uint8_t ret = 0;
   if (GET_LEN(msg) == 8U) {
@@ -169,14 +165,17 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 
   bool tx = true;
 
-  // steering
-  const bool lka_steering = safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_longitudinal && !safety_setup.hyundai_canfd_adas_drv_interceptor;
-  const unsigned int steer_addr = lka_steering ? hyundai_canfd_get_lka_addr() : 0x12aU;
-  if (msg->addr == steer_addr) {
-    int desired_torque = from_offset((GET_BYTES_LE(msg, 5, 2) >> 1U) & 0x7FFU, 1024);
-    bool steer_req = GET_BIT(msg, 52U);
+  // The TX allowlist selects the bus, length and LKAS variant. Check every
+  // steering frame it admits, including both copies when the car sends a pair.
+  const bool lkas = (msg->addr == 0x50U) || (msg->addr == 0x110U);
+  if (lkas || (msg->addr == 0x12AU)) {
+    const int desired_torque = from_offset((GET_BYTES_LE(msg, 5, 2) >> 1U) & 0x7FFU, 1024);
+    const bool steer_req = GET_BIT(msg, 52U);
 
-    if (steer_torque_cmd_checks(desired_torque, steer_req, HYUNDAI_CANFD_STEERING_LIMITS)) {
+    // A pair must not advance the rate or steer-request history twice.
+    const bool secondary = lkas && (safety_setup.hyundai_longitudinal || safety_setup.hyundai_canfd_adas_drv_interceptor);
+    TorqueSteeringState *history = secondary ? &safety.hyundai_canfd_lkas : &safety.torque_state;
+    if (steer_torque_cmd_checks_state(desired_torque, steer_req, HYUNDAI_CANFD_STEERING_LIMITS, history)) {
       tx = false;
     }
   }

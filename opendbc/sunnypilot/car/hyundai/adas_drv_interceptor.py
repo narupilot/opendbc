@@ -54,7 +54,8 @@ def create_lfa(packer, CAN, lfa, enabled, lat_active, apply_torque, lfa_button):
     "LKA_SysWrn": 0,
     "LKA_HndsoffSnd": 0,
     "LKA_StrSnd": 0,
-    "FCA_ESA_CtrlSta": 0,
+    # Before the LFA split the raw byte overwrote this bit. Keep the received status on the wire.
+    "FCA_ESA_CtrlSta": lfa.get("FCA_ESA_CtrlSta", 0),
     "Damping_Gain": 100,
     "LFA_BUTTON": 1 if lfa_button else 0,
   })

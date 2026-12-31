@@ -146,7 +146,7 @@ class TestSafetyRedundancy(common.SafetyTestBase):
   def test_same_time(self):
     ford_lat = common.CANPackerSafety("ford_lincoln_base_pt").make_can_msg_safety("LateralMotionControl", 0, {"LatCtl_D_Rq": 1})
     steering = {
-      CarParams.SafetyModel.hyundai: (common.make_msg(0, 0x340), lambda s: s.ts_torque_check_last),
+      CarParams.SafetyModel.hyundai: (common.make_msg(0, 0x340), lambda s: s.torque_state.ts_torque_check_last),
       CarParams.SafetyModel.tesla: (common.make_msg(0, 0x488, dat=b"\x40\x00\x20\x00"), lambda s: s.ts_angle_check_last),
       CarParams.SafetyModel.ford: (ford_lat, lambda s: s.curvature_state.ts_check_last),
     }
