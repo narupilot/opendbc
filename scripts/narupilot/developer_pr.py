@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from github_ops import GitHub, REPO, WORKFLOW, checked_merge, same_pr, trusted
+from github_ops import GitHub, REPO, WORKFLOW, checked_merge, current_pr, trusted
 from patch_stack import ROOT, ancestor, files, oid, replay, require, validate_changes
 from pipeline import AUTOMATION, check_published, ensure_contract, note
 from release_controller import check_parent
@@ -27,7 +27,7 @@ def kind(base, head):
 
 
 def authorize(api, pr, category):
-  base, head = pr["base"]["sha"], pr["head"]["sha"]
+  base, head = pr.get("tested_base", pr["base"]["sha"]), pr["head"]["sha"]
   require(pr["head"]["ref"].startswith("codex/") and api.permission(pr["user"]["login"]) in ("admin", "write"),
           "untrusted contributor")
   require(kind(base, head) == category, "ineligible change")
@@ -58,7 +58,10 @@ def reconcile(api, mode):
   for pr in rows:
     head, number = pr["head"]["sha"], pr["number"]
     if ((pr["head"].get("repo") or {}).get("full_name") != REPO or not pr["head"]["ref"].startswith("codex/")
-        or not same_pr(pr, base, head, ready=True) or (run and head != run["head_sha"])):
+        or (run and head != run["head_sha"])):
+      continue
+    pr = current_pr(api, pr, base, head, ready=True)
+    if not pr:
       continue
     category = kind(base, head)
     if not category or (mode != "inspect" and category != mode):

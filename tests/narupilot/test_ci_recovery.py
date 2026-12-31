@@ -37,6 +37,7 @@ class FakeAPI:
     self.annotations = [{"annotation_level": "failure", "message": ci.MISSING_RUNNER}]
     self.files = {}
     self.branch = TRUSTED
+    self.source_branch = BASE
     self.posts = []
     self.check = {"id": 789, "name": self.jobs[1]["name"], "status": "completed",
                   "conclusion": "failure", "head_sha": HEAD, "check_suite": {"id": 456}}
@@ -51,6 +52,10 @@ class FakeAPI:
       return {"commit": {"sha": self.source_branch}}
     if path == f"actions/workflows/{ci.WORKFLOW}":
       return {"id": ci.WORKFLOW, "path": ci.WORKFLOW_PATH, "state": "active"}
+    if path == "git/commits/"+"f"*40:
+      return {"parents":[{"sha":TRUSTED},{"sha":HEAD}], "tree":{"sha":"1"*40}}
+    if path == "git/commits/"+HEAD:
+      return {"tree":{"sha":"1"*40}}
     if path == "actions/runs/123":
       return copy.deepcopy(self.run)
     if path == "pulls/12":
@@ -90,6 +95,17 @@ class RecoveryTest(unittest.TestCase):
   def test_retries_only_failed_jobs_and_dependents(self):
     self.assertEqual(self.recover(), (123, 2, 1))
     self.assertEqual(self.api.posts, ["actions/runs/123/rerun-failed-jobs"])
+
+  def test_historical_base_needs_checkout_proof_against_live_test_merge(self):
+    self.api.source_branch = TRUSTED
+    self.assert_blocked()
+    self.api.pr["merge_commit_sha"] = "f"*40
+    self.assert_blocked()
+    self.api.jobs[0]["steps"][0]["name"] = "Verify PR checkout "+"f"*40
+    self.assertEqual(self.recover(), (123, 2, 1))
+    self.api.posts.clear()
+    self.api.source_branch = "e"*40
+    self.assert_blocked()
 
   def test_manual_second_attempt_can_retry_once(self):
     self.api.run["run_attempt"] = self.api.event["workflow_run"]["run_attempt"] = 2
